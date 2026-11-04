@@ -16,8 +16,7 @@
     <span v-if="!loading && participant">Choose a model to begin.</span>
   </div>
 
-  <ModeChooser v-if="!runMode" @choose="onChooseMode" />
-  <StartScreen v-else-if="!loading && !participant" @done="onConsent" />
+  <StartScreen v-if="runMode !== 'viewer' && !loading && !participant" @done="onConsent" />
   <ModelPicker
     v-else-if="participant && pickerOpen"
     :participant="participant"
@@ -42,7 +41,6 @@
 
 <script setup lang="ts">
 import { computed, ref, toRaw } from "vue";
-import ModeChooser from "./ModeChooser.vue";
 import ResultsViewer from "./ResultsViewer.vue";
 import StartScreen from "./StartScreen.vue";
 import ModelPicker from "./ModelPicker.vue";
@@ -62,8 +60,10 @@ import { participantChunk } from "../study/sync";
 import { kickUploader, startUploader } from "../study/uploader";
 import type { ParticipantRecord, SessionRecord, TutorialView } from "../study/types";
 import { serializeDownload } from "../study/download";
+import { runModeFromPath } from "../study/runMode";
 
-const runMode = ref<"study" | "test" | "viewer">();
+/** From the URL: root = study, `test/` = test, `dataview/` = data viewer. */
+const runMode = runModeFromPath(location.pathname);
 const loading = ref(true);
 const participant = ref<ParticipantRecord>();
 const sessions = ref<SessionRecord[]>([]);
@@ -85,8 +85,10 @@ const overlay = computed<"picker" | "tutorial" | "help" | null>(() =>
         : null,
 );
 
-async function onChooseMode(mode: "study" | "test" | "viewer"): Promise<void> {
-  runMode.value = mode;
+void start();
+
+async function start(): Promise<void> {
+  const mode = runMode;
   if (mode === "viewer") return; // reads files only: no participant, no storage
   if (mode === "test") {
     // a separate local database with its own stand-in participant; nothing
