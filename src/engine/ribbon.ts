@@ -92,6 +92,7 @@ export function buildRibbonGeometry(
 
 const vertexShader = /* glsl */ `
   uniform float lineWidth;
+  uniform float widthScale;
   uniform vec2 resolution;
 
   attribute vec3 previous;
@@ -132,7 +133,7 @@ const vertexShader = /* glsl */ `
 
     vec2 normal = vec2(-dir.y, dir.x);
     normal.x /= aspect;
-    normal *= 0.5 * lineWidth * width;
+    normal *= 0.5 * lineWidth * widthScale * width;
 
     // Offsetting clip.xy without scaling by clip.w makes the on-screen
     // width shrink with distance (world-space width, like Penzil's
@@ -160,6 +161,16 @@ const fragmentShader = /* glsl */ `
   }
 `;
 
+/** Display-only thickness multiplier shared by every ribbon material (one
+ *  uniform object). Touch devices use a larger one: the sketch pane is
+ *  physically smaller there, and widths are relative to it. Stroke widths in
+ *  the document are untouched. */
+export const RIBBON_WIDTH_SCALE = { value: 1 };
+
+export function setRibbonWidthScale(scale: number): void {
+  RIBBON_WIDTH_SCALE.value = scale;
+}
+
 export function createRibbonMaterial(
   color: string,
   lineWidth: number,
@@ -177,6 +188,7 @@ export function createRibbonMaterial(
       highlight: { value: 0 },
       highlightColor: { value: new THREE.Color(1, 0.62, 0) },
       lineWidth: { value: lineWidth },
+      widthScale: RIBBON_WIDTH_SCALE,
       resolution: { value: resolution }, // shared instance, updated on resize
       fogColor: { value: new THREE.Color() },
       fogNear: { value: 1 },

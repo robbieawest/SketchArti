@@ -4,6 +4,10 @@ import { createInfiniteGrid } from "./InfiniteGrid";
 
 CameraControls.install({ THREE });
 
+/** camera-controls' pan speed (its default is 2). */
+const MOUSE_TRUCK_SPEED = 2;
+const TOUCH_TRUCK_SPEED = 3.5;
+
 /**
  * Owns the WebGL renderer, camera, scene and camera controls.
  *
@@ -19,8 +23,9 @@ CameraControls.install({ THREE });
  *   - space + drag   → pan
  *   - alt + drag     → orbit
  *
- * Touch (see TOUCH_MODE.md): two fingers pinch-zoom and pan; one finger
- * orbits unless `setOneFingerOrbit(false)` gives it to the tool. While an
+ * Touch (see TOUCH_MODE.md): two fingers pinch-zoom and pan, three
+ * fingers orbit; one finger orbits unless `setOneFingerOrbit(false)` gives
+ * it to the tool. Touch pans faster than the mouse. While an
  * Apple Pencil is down, finger touches are dropped (palm rejection).
  */
 export class Viewport {
@@ -91,8 +96,7 @@ export class Viewport {
     this.controls.mouseButtons.right = CameraControls.ACTION.DOLLY;
     this.controls.touches.one = CameraControls.ACTION.TOUCH_ROTATE;
     this.controls.touches.two = CameraControls.ACTION.TOUCH_DOLLY_TRUCK;
-    // iPadOS keeps three-finger gestures for itself
-    this.controls.touches.three = CameraControls.ACTION.NONE;
+    this.controls.touches.three = CameraControls.ACTION.TOUCH_ROTATE;
 
     // capture phase on the container: runs before the canvas's own
     // listeners (tools, camera-controls), so dropped touches reach none
@@ -153,6 +157,8 @@ export class Viewport {
   }
 
   private onTouchFilter = (event: PointerEvent): void => {
+    // fingers cover less ground than a mouse: pan quicker for touch
+    this.controls.truckSpeed = event.pointerType === "touch" ? TOUCH_TRUCK_SPEED : MOUSE_TRUCK_SPEED;
     if (event.pointerType === "pen") this.pensDown.add(event.pointerId);
     if (event.pointerType !== "mouse" && this.modalInterceptor?.(event)) {
       event.stopPropagation();

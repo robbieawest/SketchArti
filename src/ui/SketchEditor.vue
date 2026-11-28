@@ -2,6 +2,11 @@
   <div class="editor">
     <div ref="viewportEl" class="viewport"></div>
 
+    <!-- the hold buttons' marking squiggles (touch) -->
+    <svg v-if="markTrails.length > 0" class="mark-trails" :class="holdKind ?? ''" aria-hidden="true">
+      <polyline v-for="(points, i) in markTrails" :key="i" :points="points" />
+    </svg>
+
     <!-- One overlay grid over the canvas, so regions can never overlap:
          tool palette (left column) · options bar (top row) · panels (right
          column) · hint (bottom of the free area). The grid itself lets
@@ -58,19 +63,6 @@
             <div v-if="touchUi" class="group finger-mode" role="radiogroup" aria-label="Touch mode">
               <button
                 role="radio"
-                aria-label="Draw"
-                :aria-checked="fingerMode === 'draw'"
-                :class="{ active: fingerMode === 'draw' }"
-                title="Draw — one finger draws; two fingers pan and zoom"
-                @click="setFingerMode('draw')"
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M4 20l4-1 11-11-3-3L5 16l-1 4z" />
-                  <path d="M14 7l3 3" />
-                </svg>
-              </button>
-              <button
-                role="radio"
                 aria-label="Manipulate"
                 :aria-checked="fingerMode === 'manipulate'"
                 :class="{ active: fingerMode === 'manipulate' }"
@@ -81,6 +73,19 @@
                   <path d="M8 12V5.5a1.5 1.5 0 0 1 3 0V11" />
                   <path d="M11 10V4.5a1.5 1.5 0 0 1 3 0V11" />
                   <path d="M14 10.5V6a1.5 1.5 0 0 1 3 0v7.5c0 4-2.5 6.5-6 6.5-2.6 0-4-1.2-5.4-3.2L3.8 14a1.5 1.5 0 0 1 2.4-1.8L8 14" />
+                </svg>
+              </button>
+              <button
+                role="radio"
+                aria-label="Draw"
+                :aria-checked="fingerMode === 'draw'"
+                :class="{ active: fingerMode === 'draw' }"
+                title="Draw — one finger draws; two fingers pan and zoom; three fingers orbit"
+                @click="setFingerMode('draw')"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 20l4-1 11-11-3-3L5 16l-1 4z" />
+                  <path d="M14 7l3 3" />
                 </svg>
               </button>
             </div>
@@ -212,41 +217,41 @@
             </div>
           </template>
         </div>
+      </div>
 
-        <!-- always available -->
-        <div class="globals">
-          <div class="group">
-            <button :disabled="!canUndo" title="Undo (Ctrl+Z)" @click="undoStack.undo()">
-              Undo
-            </button>
-            <button
-              :disabled="!canRedo"
-              title="Redo (Ctrl+Shift+Z or Ctrl+Y)"
-              @click="undoStack.redo()"
-            >
-              Redo
-            </button>
-          </div>
-          <div class="group">
-            <span class="caption">View</span>
-            <select
-              v-if="STUDY_CONFIG.guides.length > 1"
-              v-model="guideKind"
-              :disabled="!guideReady"
-              title="Show a faint trace of the reference model to help with proportions"
-            >
-              <option v-for="kind in STUDY_CONFIG.guides" :key="kind" :value="kind">
-                {{ GUIDE_LABELS[kind] }}
-              </option>
-            </select>
-            <button
-              :class="{ active: !sketchVisible }"
-              title="Show or hide all sketch strokes (drawing and selection still work)"
-              @click="toggleSketchVisible"
-            >
-              {{ sketchVisible ? "Hide sketch" : "Show sketch" }}
-            </button>
-          </div>
+      <!-- always available: undo/redo pinned top right -->
+      <div class="globals">
+        <div class="group">
+          <button :disabled="!canUndo" title="Undo (Ctrl+Z)" @click="undoStack.undo()">
+            Undo
+          </button>
+          <button
+            :disabled="!canRedo"
+            title="Redo (Ctrl+Shift+Z or Ctrl+Y)"
+            @click="undoStack.redo()"
+          >
+            Redo
+          </button>
+        </div>
+        <div class="group">
+          <span class="caption">View</span>
+          <select
+            v-if="STUDY_CONFIG.guides.length > 1"
+            v-model="guideKind"
+            :disabled="!guideReady"
+            title="Show a faint trace of the reference model to help with proportions"
+          >
+            <option v-for="kind in STUDY_CONFIG.guides" :key="kind" :value="kind">
+              {{ GUIDE_LABELS[kind] }}
+            </option>
+          </select>
+          <button
+            :class="{ active: !sketchVisible }"
+            title="Show or hide all sketch strokes (drawing and selection still work)"
+            @click="toggleSketchVisible"
+          >
+            {{ sketchVisible ? "Hide sketch" : "Show sketch" }}
+          </button>
         </div>
       </div>
 
@@ -304,6 +309,10 @@ import type { ReferenceModel } from "../reference/model";
 import { GUIDE_LABELS, STUDY_CONFIG } from "./studyConfig";
 import { DrawTool, type FingerMode } from "../tools/DrawTool";
 import { SketchPlaneWidget } from "../engine/SketchPlaneWidget";
+import { setRibbonWidthScale } from "../engine/ribbon";
+
+/** On touch, strokes render this much thicker (display only). */
+const TOUCH_STROKE_SCALE = 2;
 import { StrokeMarker, type MarkKind } from "../tools/StrokeMarker";
 import { EraseTool } from "../tools/EraseTool";
 import { SelectTool } from "../tools/SelectTool";
@@ -450,7 +459,8 @@ const guideReady = ref(false);
 const touchUi = ref(
   typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true,
 );
-const fingerMode = ref<FingerMode>("draw");
+/** Touch starts in Manipulate (placing the plane comes before drawing). */
+const fingerMode = ref<FingerMode>("manipulate");
 
 /** Touch hold buttons (TOUCH_MODE.md): held by the left thumb while the
  *  other hand marks strokes; letting go applies it as one undo step. */
@@ -460,16 +470,18 @@ const HOLD_LABELS: Record<MarkKind, string> = {
   remove: "Unsegment",
 };
 const HOLD_TITLES: Record<MarkKind, string> = {
-  erase: "Erase — hold, and mark strokes with your other hand (again to unmark); let go to erase them",
-  add: "Segment — hold, and mark strokes with your other hand (again to unmark); let go to add them to the active part",
-  remove: "Unsegment — hold, and mark strokes with your other hand (again to unmark); let go to take them out of their part",
+  erase: "Erase — hold, and squiggle over strokes with your other hand (squiggle again to unmark); let go to erase them",
+  add: "Segment — hold, and squiggle over strokes with your other hand (squiggle again to unmark); let go to add them to the active part",
+  remove: "Unsegment — hold, and squiggle over strokes with your other hand (squiggle again to unmark); let go to take them out of their part",
 };
 const HOLD_HINTS: Record<MarkKind, string> = {
-  erase: "Mark strokes to erase (again to unmark) · let go to erase",
-  add: "Mark strokes to add to the active part (again to unmark) · let go to add",
-  remove: "Mark strokes to take out of their part (again to unmark) · let go to remove",
+  erase: "Squiggle over strokes to erase (squiggle again to unmark) · let go to erase",
+  add: "Squiggle over strokes to add to the active part (again to unmark) · let go to add",
+  remove: "Squiggle over strokes to take out of their part (again to unmark) · let go to remove",
 };
 const holdKind = ref<MarkKind | null>(null);
+/** SVG `points` strings of the marking squiggles in progress. */
+const markTrails = ref<string[]>([]);
 const canUndo = ref(false);
 const canRedo = ref(false);
 
@@ -563,8 +575,8 @@ const hint = computed(() => {
       }
       if (!touchUi.value) return "";
       return fingerMode.value === "draw"
-        ? "One finger draws · two fingers pan and zoom · switch to Manipulate to anchor the plane or orbit"
-        : "Tap strokes or grid lines to anchor the plane · hold an axis, the border or the centre and drag with 1–2 more fingers to move it · drag elsewhere to orbit";
+        ? "One finger draws · two fingers pan and zoom · three fingers orbit · switch to Manipulate to move the plane"
+        : "Tap strokes or grid lines to anchor the plane · hold an axis, the border or the centre and drag with 1–2 more fingers to move it · drag elsewhere to orbit · two fingers pan and zoom";
     case "segment":
       return activePart.value ? `Painting: ${activePart.value.name}` : "No active part";
     case "none":
@@ -588,6 +600,9 @@ onMounted(() => {
   drawTool = new DrawTool(viewport, surface, doc, undoStack, strokeRenderer);
   planeWidget = new SketchPlaneWidget(viewport, surface);
   strokeMarker = new StrokeMarker(viewport, doc, strokeRenderer);
+  strokeMarker.onTrail = (trails) => {
+    markTrails.value = trails.map((t) => t.map((p) => `${p.x},${p.y}`).join(" "));
+  };
   drawTool.widget = planeWidget;
   drawTool.onAnchorTap = (change, count, on) => {
     emit("panel", "sketching", change === "add" ? "plane-anchor" : "plane-anchor-remove", {
@@ -784,15 +799,18 @@ function setFingerMode(mode: FingerMode): void {
 }
 
 /** Push the touch settings into the engine: one finger orbits except in
- *  the Draw tool's draw mode; in manipulate mode the gizmo is hidden (a
- *  finger on it would also orbit the camera). */
+ *  the Draw tool's draw mode. On touch the T/R/S gizmo is never shown (the
+ *  plane is moved with the widget, in Manipulate only), and the widget's
+ *  handles and anchors only show in Manipulate. Strokes draw thicker. */
 function applyTouchState(): void {
   if (!viewport || !drawTool) return;
   const drawing = activeTool.value === "draw";
   drawTool.fingerMode = fingerMode.value;
   viewport.setOneFingerOrbit(!drawing || fingerMode.value === "manipulate");
-  surface?.suppressGizmo("touch-manipulate", touchUi.value && fingerMode.value === "manipulate");
-  planeWidget?.setEnabled(touchUi.value);
+  surface?.suppressGizmo("touch", touchUi.value);
+  planeWidget?.setEnabled(touchUi.value && fingerMode.value === "manipulate");
+  setRibbonWidthScale(touchUi.value ? TOUCH_STROKE_SCALE : 1);
+  viewport.invalidate();
 }
 watch([touchUi, fingerMode, activeTool], applyTouchState);
 
@@ -1108,6 +1126,31 @@ function onKeyDown(event: KeyboardEvent): void {
   background: #ffd16b;
 }
 
+.mark-trails {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.mark-trails polyline {
+  fill: none;
+  stroke: #e3332c;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.75;
+}
+
+.mark-trails.add polyline {
+  stroke: #9e59ff;
+}
+
+.mark-trails.remove polyline {
+  stroke: #8c8c8c;
+}
+
 .hold-stack {
   position: absolute;
   left: 14px;
@@ -1158,7 +1201,7 @@ function onKeyDown(event: KeyboardEvent): void {
 }
 
 .topbar {
-  grid-column: 2 / 4;
+  grid-column: 2;
   grid-row: 1;
   display: flex;
   flex-wrap: wrap;
@@ -1179,8 +1222,14 @@ function onKeyDown(event: KeyboardEvent): void {
 }
 
 .globals {
-  margin-left: auto;
-  justify-content: flex-end;
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
+  align-self: start;
+  flex-direction: column;
+  align-items: flex-end;
+  /* only its groups take clicks */
+  pointer-events: none;
 }
 
 .group,

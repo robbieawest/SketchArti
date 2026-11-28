@@ -18,12 +18,21 @@ const MARK_HIGHLIGHT: Record<MarkKind, HighlightKind> = {
  *  stroke between two pointer events. */
 const SAMPLE_STEP_PX = 5;
 
+interface Contact {
+  px: THREE.Vector2;
+  type: string;
+  toggled: Set<string>;
+  trail: THREE.Vector2[];
+}
+
 /**
  * Touch quasi-mode (Lee, Kim & Bae 2022, Figs. 7b, 8): while one hand holds
  * an on-screen button, the other marks strokes by sweeping a finger or the
- * Pencil over them. Each time the finger comes onto a stroke it toggles,
- * so going back over a marked stroke unmarks it (sliding along one stroke
- * doesn't flicker). Marked strokes light up; nothing changes until the
+ * Pencil over them (a squiggle, as in the paper's figures; a tap marks
+ * nothing). Within one contact each stroke the squiggle crosses toggles
+ * once; squiggling over it again in a later contact toggles it back. The
+ * squiggle's path is reported through `onTrail` for drawing. Marked strokes
+ * light up; nothing changes until the
  * button is released, when the editor applies `end()`'s result as one undo
  * step. See TOUCH_MODE.md.
  *
@@ -37,12 +46,11 @@ export class StrokeMarker {
   private readonly marked = new Set<string>();
   /** Highlights the marked strokes had before, restored afterwards. */
   private readonly previous = new Map<string, HighlightKind | undefined>();
-  /** Active marking pointers: last position, type, and the stroke under
-   *  them at the last sample (a stroke toggles only on entering it). */
-  private readonly pointers = new Map<
-    number,
-    { px: THREE.Vector2; type: string; over?: string }
-  >();
+  /** Active marking contacts: last position, pointer type, the strokes
+   *  already toggled by this contact, and its path so far. */
+  private readonly pointers = new Map<number, Contact>();
+  /** Paths of the contacts in progress (canvas CSS px), for drawing. */
+  onTrail?: (trails: THREE.Vector2[][]) => void;
 
   constructor(
     private readonly viewport: Viewport,
@@ -95,15 +103,21 @@ export class StrokeMarker {
     this.previous.clear();
     this.marked.clear();
     this.pointers.clear();
+    this.emitTrails();
     this.kind = undefined;
   }
 
   private intercept = (event: PointerEvent): boolean => {
     if (!this.kind) return false;
     const px = this.toCanvas(event);
-    const pointer = { px, type: event.pointerType, over: undefined };
-    this.pointers.set(event.pointerId, pointer);
-    this.markAt([px], pointer);
+    // a tap marks nothing: marking happens along the squiggle
+    this.pointers.set(event.pointerId, {
+      px,
+      type: event.pointerType,
+      toggled: new Set(),
+      trail: [px.clone()],
+    });
+    this.emitTrails();
     return true;
   };
 
@@ -116,30 +130,32 @@ export class StrokeMarker {
     for (let i = 1; i <= steps; i++) samples.push(pointer.px.clone().lerp(to, i / steps));
     this.markAt(samples, pointer);
     pointer.px = to;
+    pointer.trail.push(to.clone());
+    this.emitTrails();
   };
 
   private onPointerUp = (event: PointerEvent): void => {
-    this.pointers.delete(event.pointerId);
+    if (this.pointers.delete(event.pointerId)) this.emitTrails();
   };
 
-  /** Walk the samples, toggling each stroke the pointer comes onto (one
+  private emitTrails(): void {
+    this.onTrail?.([...this.pointers.values()].map((p) => p.trail));
+  }
+
+  /** Toggle each stroke the samples pass over, once per contact (one
    *  stroke list for all samples). */
-  private markAt(
-    samples: THREE.Vector2[],
-    pointer: { type: string; over?: string },
-  ): void {
+  private markAt(samples: THREE.Vector2[], contact: Contact): void {
     const kind = this.kind;
     if (!kind) return;
     const strokes: PickableStroke[] = collectPickables(this.viewport, this.doc, this.strokeRenderer);
     const rect = this.viewport.renderer.domElement.getBoundingClientRect();
     const size = new THREE.Vector2(rect.width, rect.height);
     this.viewport.camera.updateMatrixWorld();
-    const tolerance = markTolerance(pointer.type);
+    const tolerance = markTolerance(contact.type);
     for (const px of samples) {
       const id = pickStrokeAnchor(px, size, this.viewport.camera, strokes, tolerance)?.strokeId;
-      const entered = id !== undefined && id !== pointer.over;
-      pointer.over = id;
-      if (!entered || !this.accepts(id)) continue;
+      if (!id || contact.toggled.has(id) || !this.accepts(id)) continue;
+      contact.toggled.add(id);
       if (this.marked.has(id)) {
         this.marked.delete(id);
         const before = this.previous.get(id);
