@@ -1,16 +1,14 @@
 import * as THREE from "three";
 import type { JointDofName, Vec3 } from "../core/types";
 import { jointBasis } from "../core/articulation";
-import { DofDrag } from "./dofDrag";
 import {
   RollDrag,
+  SlideDrag,
   TrackballDrag,
   axisDirection,
   hitPlane,
-  midpoint,
   planeNormal,
   planeOf,
-  rayAt,
   type GestureView,
   type HoldTarget,
   type PlanePose,
@@ -105,15 +103,8 @@ export class RigSession {
         return { update: (f) => record({ twist: roll.angle(f[0]) }) };
       }
       case "axisSlide": {
-        const drag = new DofDrag("translate", this.pivot.clone(), this.axis!.clone(), view.camera, view.size);
-        const mid = midpoint(fingersPx);
-        drag.begin(rayAt(mid, view), mid);
-        return {
-          update: (f) => {
-            const m = midpoint(f);
-            return record({ translation: drag.update(rayAt(m, view), m) });
-          },
-        };
+        const slide = new SlideDrag(this.axis!, this.pivot, fingersPx, view);
+        return { update: (f) => record({ translation: slide.distance(f) }) };
       }
       case "planeSlide": {
         const plane = planeOf(this.plane);

@@ -140,6 +140,13 @@ export class JointTool {
   }
 
   private planeRigging = false;
+  private touchInput = true;
+
+  /** Whether finger/Pencil input reaches the tool (off while the touch UI
+   *  moves the sketch plane: sketches are inert then). Mouse unaffected. */
+  setTouchInput(on: boolean): void {
+    this.touchInput = on;
+  }
 
   suppressGizmo(on: boolean): void {
     if (!this.controls) return;
@@ -251,6 +258,7 @@ export class JointTool {
     if (event.isPrimary) this.pointersDown.clear();
     this.pointersDown.add(event.pointerId);
     if (this.pointersDown.size > 1) this.emptyPressIsClick = false;
+    if (event.pointerType !== "mouse" && !this.touchInput) return;
     if (event.button !== 0 || this.viewport.cameraOwnsPointer) return;
     if (this.armedDof && this.jointId) {
       this.beginDemo(event);
@@ -329,6 +337,9 @@ export class JointTool {
 
     if (this.connectMoved && candidate) {
       this.createJoint(parent, candidate);
+    } else if (!this.connectMoved && this.planeRigging && event.pointerType !== "mouse") {
+      // touch rigging: a tap anchors the sketch plane (TouchRigTool), it
+      // doesn't select
     } else if (!this.connectMoved) {
       // plain click: edit the joint driving this part, if any
       const driver = this.doc.allJoints().find((j) => j.childPartId === parent);

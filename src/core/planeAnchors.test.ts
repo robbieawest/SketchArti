@@ -62,6 +62,22 @@ describe("planeFromAnchors", () => {
     expectVec(plane.normal, v(0, 0, 1));
   });
 
+  it("2 anchors: the plane's X axis runs through both points, Y upward", () => {
+    const a = v(-1, 0, 0);
+    const b = v(1, 2, 0);
+    const plane = planeFromAnchors(
+      [anchor(a, v(0, 0, 1)), anchor(b, v(0, 0, 1))],
+      v(0, 0, 10),
+    )!;
+    const x = rotate(plane.quaternion, v(1, 0, 0));
+    const y = rotate(plane.quaternion, v(0, 1, 0));
+    const along = Math.SQRT1_2;
+    // X parallel to b - a (either sign), Y on the up side, +Z the normal
+    expect(Math.abs(x.x * along + x.y * along)).toBeCloseTo(1, 6);
+    expect(y.y).toBeGreaterThan(0);
+    expectVec(rotate(plane.quaternion, v(0, 0, 1)), plane.normal);
+  });
+
   it("3 anchors: the plane through all three", () => {
     const points = [v(0, 1, 0), v(1, 1, 0), v(0, 1, 1)];
     const plane = planeFromAnchors(

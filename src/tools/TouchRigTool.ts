@@ -25,19 +25,27 @@ import type { StrokeRenderer } from "../engine/StrokeRenderer";
 import { MARK_TOLERANCE_PX, pickStrokeOnScreen } from "../engine/picking";
 import { PlaneManipulator, type HoldDrag } from "./PlaneManipulator";
 import { RigSession, rigKindFor, type DofValues, type RigKind } from "./rigDemo";
+import { TapDetector, anchorTap, type AnchorTapResult } from "./anchorTap";
+
+/** "manipulate": holds move the plane and taps anchor it, sketches can't
+ *  be touched; "rig": the plane stays put and holds rig parts. */
+export type RigTouchMode = "manipulate" | "rig";
 
 /** Why a rigging drag did nothing (for a hint). */
 export type RigRefusal = "exploded" | "no-parent" | "curved-slider";
 
 /**
- * Touch rigging in the Joint tab (paper §3.5; TOUCH_MODE.md): hold a sketch
+ * Touch rigging in the Rigging tab (paper §3.5; TOUCH_MODE.md): hold a sketch
  * plane handle, then drag a part, as often as you like. The part moves live
  * and snaps back each time the finger lifts; letting go of the handle turns
  * the demonstration into the joint that drives that part (type and frame
  * from the handle and the plane, range from the drags) in one undo step.
- * Dragging empty space instead still moves the plane.
+ * Two modes (`RigTouchMode`), never mixed: in "manipulate" holds only move
+ * the plane and taps anchor it on strokes or grid lines (as in Draw →
+ * Manipulate), so it can be put exactly on a hinge; in "rig" the plane
+ * stays put and only drags on parts do anything.
  *
- * The part needs a parent already (connect them with the Joint tool's drag
+ * The part needs a parent already (connect them with the Rigging tab's drag
  * from parent part to child part).
  */
 export class TouchRigTool {
@@ -51,6 +59,10 @@ export class TouchRigTool {
 
   onRigged?: (kind: RigKind, jointId: string) => void;
   onRefused?: (reason: RigRefusal) => void;
+  onAnchorTap?: (result: AnchorTapResult) => void;
+  /** Set while detached (the editor re-attaches on change). */
+  mode: RigTouchMode = "manipulate";
+  private readonly taps: TapDetector;
 
   constructor(
     private readonly viewport: Viewport,
@@ -64,14 +76,42 @@ export class TouchRigTool {
     this.manipulator.enabled = () => widget.active;
     this.manipulator.dragOverride = (hold, landings, now) => this.rigDrag(hold, landings, now);
     this.manipulator.onHoldEnd = () => this.commit();
+    // a tap on a handle may remove an anchor on it, never add one
+    this.manipulator.onTap = (event) => this.tapAnchor(event, false);
+    this.taps = new TapDetector((event) => this.tapAnchor(event, true));
+    this.widget = widget;
   }
+
+  private readonly widget: SketchPlaneWidget;
 
   attach(): void {
     this.manipulator.attach();
+    const dom = this.viewport.renderer.domElement;
+    dom.addEventListener("pointerdown", this.onPointerDown);
+    dom.addEventListener("pointermove", this.onPointerMove);
+    dom.addEventListener("pointerup", this.onPointerUp);
+    dom.addEventListener("pointercancel", this.onPointerCancel);
   }
 
   detach(): void {
     this.manipulator.detach(); // ends any hold, which commits
+    const dom = this.viewport.renderer.domElement;
+    dom.removeEventListener("pointerdown", this.onPointerDown);
+    dom.removeEventListener("pointermove", this.onPointerMove);
+    dom.removeEventListener("pointerup", this.onPointerUp);
+    dom.removeEventListener("pointercancel", this.onPointerCancel);
+    this.taps.reset();
+  }
+
+  private onPointerDown = (event: PointerEvent): void => this.taps.pointerDown(event);
+  private onPointerMove = (event: PointerEvent): void => this.taps.pointerMove(event);
+  private onPointerUp = (event: PointerEvent): void => this.taps.pointerUp(event);
+  private onPointerCancel = (event: PointerEvent): void => this.taps.pointerUp(event, true);
+
+  private tapAnchor(event: PointerEvent, add: boolean): void {
+    if (this.mode !== "manipulate") return;
+    const result = anchorTap(event, this.viewport, this.widget, this.doc, this.strokeRenderer, add);
+    if (result) this.onAnchorTap?.(result);
   }
 
   private rigDrag(
@@ -79,6 +119,9 @@ export class TouchRigTool {
     landings: THREE.Vector2[],
     now: THREE.Vector2[],
   ): HoldDrag | undefined {
+    if (this.mode === "manipulate") return undefined; // move the plane
+    // rig mode: the plane stays put; only a drag on a part does anything
+    const idle: HoldDrag = { update: () => {}, end: () => {} };
     const strokeId = pickStrokeOnScreen(
       landings[0],
       this.viewport,
@@ -87,10 +130,9 @@ export class TouchRigTool {
       MARK_TOLERANCE_PX.touch,
     );
     const partId = strokeId ? this.doc.getStroke(strokeId)?.partId : undefined;
-    if (!partId) return undefined; // not on a part: move the plane
+    if (!partId) return idle;
 
     // from here on the drag is about the part; refusals do nothing at all
-    const idle: HoldDrag = { update: () => {}, end: () => {} };
     if (this.doc.exploded) {
       this.onRefused?.("exploded");
       return idle;

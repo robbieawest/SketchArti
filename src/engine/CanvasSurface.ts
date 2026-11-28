@@ -140,11 +140,24 @@ export class CanvasSurface {
     this.viewport.invalidate();
   }
 
-  /** Return the surface to the origin with no rotation and unit scale. */
+  /** Default size of the surface (1 = the 5×5 plane). Touch uses a
+   *  smaller one, since there's no gizmo to resize it there. */
+  private baseScale = 1;
+
+  /** Set the default size and apply it now (no-op if unchanged, so a size
+   *  set with the desktop scale gizmo survives repeated calls). */
+  setBaseScale(scale: number): void {
+    if (scale === this.baseScale) return;
+    this.baseScale = scale;
+    this.mesh.scale.setScalar(scale);
+    this.viewport.invalidate();
+  }
+
+  /** Return the surface to the origin with no rotation and default scale. */
   resetTransform(): void {
     this.mesh.position.set(0, 0, 0);
     this.mesh.quaternion.identity();
-    this.mesh.scale.set(1, 1, 1);
+    this.mesh.scale.setScalar(this.baseScale);
     this.onMovedByUser?.();
     this.viewport.invalidate();
   }

@@ -16,8 +16,9 @@ export interface AnchoredPlane {
   origin: Vec3;
   /** Unit normal, facing the viewer when a view position is given. */
   normal: Vec3;
-  /** Orientation mapping the plane geometry (XY, normal +Z) onto the plane,
-   *  with local +Y as close to world up as the normal allows. */
+  /** Orientation mapping the plane geometry (XY, normal +Z) onto the plane:
+   *  with two anchors local +X runs through both; otherwise local +Y is as
+   *  close to world up as the normal allows. */
   quaternion: Quat;
 }
 
@@ -29,7 +30,8 @@ const EPS = 1e-6;
  * The plane through the anchors (none → undefined):
  * - 1: normal = the curve's tangent (a cross-section of the curve);
  * - 2: normal = average of the tangents, made perpendicular to the line
- *   between the points so both lie on the plane;
+ *   between the points so both lie on the plane; the plane's X axis runs
+ *   along that line (through both points);
  * - 3: the plane through all three (collinear → the 2-anchor rule on the
  *   first and last).
  *
@@ -60,7 +62,10 @@ export function planeFromAnchors(
   }
 
   if (view && dot(normal, sub(view, origin)) < 0) normal = scale(normal, -1);
-  return { origin, normal, quaternion: uprightQuaternion(normal) };
+  // two anchors: the plane's X axis runs through both, so a hinge can be
+  // rigged about the line between two tapped points
+  const line = used.length === 2 ? normalize(reject(sub(used[1].point, used[0].point), normal)) : undefined;
+  return { origin, normal, quaternion: line ? alignedQuaternion(normal, line) : uprightQuaternion(normal) };
 }
 
 function twoAnchorNormal(
@@ -98,6 +103,19 @@ export function uprightQuaternion(normal: Vec3): Quat {
     (normalize(reject({ x: 0, y: 0, z: -1 }, n)) as Vec3);
   const right = cross(up, n);
   return quatFromBasis(right, up, n);
+}
+
+/** Quaternion taking +Z to `normal` and +X along `xAxis` (a unit vector in
+ *  the plane), flipped if needed so local +Y points up rather than down. */
+export function alignedQuaternion(normal: Vec3, xAxis: Vec3): Quat {
+  const n = normalize(normal) ?? { x: 0, y: 0, z: 1 };
+  let x = xAxis;
+  let y = cross(n, x);
+  if (y.y < -EPS || (Math.abs(y.y) <= EPS && y.z > 0)) {
+    x = scale(x, -1);
+    y = scale(y, -1);
+  }
+  return quatFromBasis(x, y, n);
 }
 
 /** Rotation whose columns are the given orthonormal axes. */

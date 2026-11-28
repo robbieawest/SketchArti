@@ -22,8 +22,8 @@
         <tr><td><kbd>E</kbd> Erase</td><td>Drag over strokes to delete them.</td></tr>
         <tr><td><kbd>V</kbd> Select</td><td>Click a stroke, double-click a part, ctrl+click to add to the selection. Move it with the gizmo.</td></tr>
         <tr><td><kbd>G</kbd> Parts</td><td>Drag through strokes to put them into the active part (Parts panel, shown in this tab). Each part gets its own colour.</td></tr>
-        <tr><td><kbd>J</kbd> Joint</td><td>Drag from a parent part to a child part to connect them. The red arrow is the joint axis: move its pivot (<kbd>T</kbd>), aim it (<kbd>R</kbd>) or pick X/Y/Z from the toolbar. Then arm a motion in the Articulations panel (a circle or arrow shows it) and drag the part through it — circle the mouse around the pivot to turn — how far you move it becomes its range.</td></tr>
-        <tr><td><kbd>A</kbd> Articulate</td><td>Grab a part and drag it. Rotating joints turn like a knob: circle the mouse around the pivot. Sliding joints follow the mouse. Save poses in the Poses panel.</td></tr>
+        <tr><td><kbd>J</kbd> Rigging</td><td>Drag from a parent part to a child part to connect them. The red arrow is the joint axis: move its pivot (<kbd>T</kbd>), aim it (<kbd>R</kbd>) or pick X/Y/Z from the toolbar. Then arm a motion in the Articulations panel (a circle or arrow shows it) and drag the part through it — circle the mouse around the pivot to turn — how far you move it becomes its range.</td></tr>
+        <tr><td><kbd>A</kbd> Posing</td><td>Grab a part and drag it. Rotating joints turn like a knob: circle the mouse around the pivot. Sliding joints follow the mouse. Save poses in the Poses panel.</td></tr>
         <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Undo / redo</td></tr>
         <tr><td><kbd>Esc</kbd></td><td>Deselect</td></tr>
       </table>

@@ -181,6 +181,40 @@
             </div>
           </template>
 
+          <template v-else-if="activeTool === 'joint' && touchUi">
+            <div class="group finger-mode" role="radiogroup" aria-label="Rigging touch mode">
+              <button
+                role="radio"
+                aria-label="Move plane"
+                :aria-checked="rigMode === 'manipulate'"
+                :class="{ active: rigMode === 'manipulate' }"
+                title="Move plane — tap strokes or grid lines to anchor the plane; hold an axis, the border or the centre and drag with another finger to move it. Sketches can't be touched in this mode."
+                @click="setRigMode('manipulate')"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M8 12V5.5a1.5 1.5 0 0 1 3 0V11" />
+                  <path d="M11 10V4.5a1.5 1.5 0 0 1 3 0V11" />
+                  <path d="M14 10.5V6a1.5 1.5 0 0 1 3 0v7.5c0 4-2.5 6.5-6 6.5-2.6 0-4-1.2-5.4-3.2L3.8 14a1.5 1.5 0 0 1 2.4-1.8L8 14" />
+                </svg>
+              </button>
+              <button
+                role="radio"
+                aria-label="Rig"
+                :aria-checked="rigMode === 'rig'"
+                :class="{ active: rigMode === 'rig' }"
+                title="Rig — the plane stays put; hold an axis, the border or the centre and drag a part to set its joint; drag from a parent part to a child to connect them"
+                @click="setRigMode('rig')"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="9" cy="15" r="2.2" />
+                  <path d="M10.6 13.4L18 6" />
+                  <path d="M11.2 15H20" />
+                  <path d="M15 5.5a7 7 0 0 1 2.2 6" />
+                </svg>
+              </button>
+            </div>
+          </template>
+
           <template v-else-if="activeTool === 'joint' && editingJointId && !armedDof && !touchUi">
             <div class="group">
               <span class="caption">Axis</span>
@@ -315,7 +349,7 @@ import { setRibbonWidthScale } from "../engine/ribbon";
 /** On touch, strokes render this much thicker (display only). */
 const TOUCH_STROKE_SCALE = 2;
 import { StrokeMarker, type MarkKind } from "../tools/StrokeMarker";
-import { TouchRigTool, type RigRefusal } from "../tools/TouchRigTool";
+import { TouchRigTool, type RigRefusal, type RigTouchMode } from "../tools/TouchRigTool";
 import { pickStrokeOnScreen, MARK_TOLERANCE_PX } from "../engine/picking";
 import * as THREE from "three";
 import { EraseTool } from "../tools/EraseTool";
@@ -390,15 +424,15 @@ const TOOL_BUTTONS: { name: Exclude<ToolName, "none">; label: string; key: strin
   },
   {
     name: "joint",
-    label: "Joint",
+    label: "Rigging",
     key: "J",
-    title: "Joint (J) — drag from a parent part to a child part to create a joint; click a part to edit the joint that drives it",
+    title: "Rigging (J) — drag from a parent part to a child part to create a joint; click a part to edit the joint that drives it",
   },
   {
     name: "articulate",
-    label: "Articulate",
+    label: "Posing",
     key: "A",
-    title: "Articulate (A) — grab a part and drag it: turn it like a knob around its joint, or slide it; R/T switch motion when a joint has several. IK (Poses panel) drags parts freely. Turn explode off first.",
+    title: "Posing (A) — grab a part and drag it: turn it like a knob around its joint, or slide it; R/T switch motion when a joint has several. IK (Poses panel) drags parts freely. Turn explode off first.",
   },
 ];
 
@@ -576,7 +610,9 @@ const hint = computed(() => {
   switch (activeTool.value) {
     case "joint":
       if (touchUi.value && !armedDof.value) {
-        return "Drag from a parent part to a child to connect them · hold an axis, the border or the centre of the plane and drag a part to set its joint (axis: hinge, 2 fingers slide; border: slide; centre: ball) · place the plane in Draw";
+        return rigMode.value === "manipulate"
+          ? "Place the plane on the joint: tap strokes or grid lines to anchor it (two taps put an axis through both points) · hold an axis, the border or the centre and drag with another finger to move it · then switch to Rig"
+          : "Hold an axis, the border or the centre and drag a part to set its joint (axis: hinge, 2 fingers slide; border: slide; centre: ball) · drag from a parent part to a child to connect them";
       }
       if (!editingJointId.value) {
         return "Drag from a parent part to a child part to create a joint; click a part to edit its joint";
@@ -622,11 +658,18 @@ onMounted(() => {
     flash(`Joint set: ${RIG_LABELS[kind]}`);
   };
   touchRig.onRefused = (reason) => flash(RIG_REFUSALS[reason]);
+  touchRig.onAnchorTap = ({ change, count, on }) => {
+    emit("panel", "rigging", change === "add" ? "plane-anchor" : "plane-anchor-remove", {
+      count,
+      ...(on && { on }),
+    });
+  };
   // a lone finger on a stroke belongs to the tool (select, pose, connect…),
   // not the camera
   viewport.touchWantedByTool = (event) => {
     const tool = activeTool.value;
     if (tool === "draw" || tool === "none" || !viewport || !strokeRenderer) return false;
+    if (tool === "joint" && rigMode.value === "manipulate") return false; // plane only
     const rect = viewport.renderer.domElement.getBoundingClientRect();
     return (
       pickStrokeOnScreen(
@@ -838,16 +881,32 @@ function setFingerMode(mode: FingerMode): void {
   emit("panel", "sketching", "finger-mode", { mode });
 }
 
+/** On touch the sketch plane is smaller (3×3 instead of 5×5): it can't be
+ *  resized there, and a big plane covers what's being rigged. */
+const TOUCH_PLANE_SCALE = 0.6;
+
+/** Rigging tab on touch: move the plane (sketches inert) or rig with it
+ *  (plane fixed). Like Draw's Manipulate/Draw, the two never mix. */
+const rigMode = ref<RigTouchMode>("manipulate");
+
+function setRigMode(mode: RigTouchMode): void {
+  if (mode === rigMode.value) return;
+  rigMode.value = mode;
+  emit("panel", "rigging", "rig-mode", { mode });
+}
+
 /** Push the touch settings into the engine: one finger orbits except in
  *  the Draw tool's draw mode. On touch the T/R/S gizmo is never shown (the
  *  plane is moved with the widget, in Manipulate only), and the widget's
  *  handles and anchors only show in Manipulate. Strokes draw thicker. */
+
 function applyTouchState(): void {
   if (!viewport || !drawTool) return;
   const drawing = activeTool.value === "draw";
   drawTool.fingerMode = fingerMode.value;
   viewport.setOneFingerOrbit(!drawing || fingerMode.value === "manipulate");
   surface?.suppressGizmo("touch", touchUi.value);
+  surface?.setBaseScale(touchUi.value ? TOUCH_PLANE_SCALE : 1);
   planeWidget?.setEnabled(
     touchUi.value &&
       ((drawing && fingerMode.value === "manipulate") || activeTool.value === "joint"),
@@ -857,15 +916,18 @@ function applyTouchState(): void {
   viewport.invalidate();
 }
 
-/** The drawing plane shows in the Draw tab, and on touch also in the Joint
+/** The drawing plane shows in the Draw tab, and on touch also in the Rigging
  *  tab, where its handles rig joints (`TouchRigTool`). */
 function syncPlaneAndRig(): void {
   const tool = activeTool.value;
   const rigging = touchUi.value && tool === "joint";
   surface?.setVisible((tool === "draw" || rigging) && canvasVisible.value);
   touchRig?.detach();
+  if (touchRig) touchRig.mode = rigMode.value;
   if (rigging) touchRig?.attach();
   jointTool?.setPlaneRigging(touchUi.value);
+  // moving the plane: fingers never reach the sketch
+  jointTool?.setTouchInput(!rigging || rigMode.value === "rig");
 }
 
 /** A short-lived hint (e.g. why a rigging drag did nothing). */
@@ -882,7 +944,7 @@ const RIG_REFUSALS: Record<RigRefusal, string> = {
   "no-parent": "Connect this part to its parent first: drag from the parent part to this one",
   "curved-slider": "Holding the border with two fingers would be a curved slider, which isn't supported: drag with one finger",
 };
-watch([touchUi, fingerMode, activeTool], applyTouchState);
+watch([touchUi, fingerMode, activeTool, rigMode], applyTouchState);
 
 function setJointAxis(label: string, axis: Vec3 | "flip"): void {
   jointTool?.setAxis(axis);

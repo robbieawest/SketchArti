@@ -197,27 +197,69 @@ class AxisRotate implements PlaneGesture {
   }
 }
 
-/** Hold axis + 2 fingers: slide along the axis, keeping the axis point
- *  under the fingers' midpoint (the joint tool's slide, `DofDrag`). */
+/** Beyond this |cos| between the axis and the line of sight, a slide
+ *  along the axis goes "into the screen" and has no screen direction. */
+const DEPTH_SLIDE_COS = 0.9;
+
+/**
+ * Two fingers sliding something along an axis through `pivot`: the axis
+ * point stays under the fingers' midpoint (`DofDrag`). When the axis
+ * points (nearly) at the viewer, e.g. the normal of a plane facing you,
+ * there is no such point, so the midpoint dragged up pushes it away from
+ * the viewer and down pulls it closer, 1:1 at the pivot's depth.
+ */
+export class SlideDrag {
+  private readonly drag?: DofDrag;
+  private readonly startPx: THREE.Vector2;
+  /** Depth mode: axis units per px dragged upward. */
+  private readonly unitsPerPxUp: number = 0;
+
+  constructor(axis: THREE.Vector3, pivot: THREE.Vector3, fingersPx: THREE.Vector2[], private readonly view: GestureView) {
+    const a = axis.clone().normalize();
+    const start = fingersPx.length >= 2 ? midpoint(fingersPx) : fingersPx[0].clone();
+    this.startPx = start;
+    const cameraPos = new THREE.Vector3().setFromMatrixPosition(view.camera.matrixWorld);
+    const sight = pivot.clone().sub(cameraPos);
+    const distance = sight.length();
+    const cos = distance > 1e-9 ? a.dot(sight) / distance : 0;
+    if (Math.abs(cos) > DEPTH_SLIDE_COS) {
+      const camera = view.camera as THREE.PerspectiveCamera & THREE.OrthographicCamera;
+      const worldHeight = camera.isPerspectiveCamera
+        ? 2 * distance * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)
+        : (camera.top - camera.bottom) / camera.zoom;
+      // up = away from the viewer, whichever way the axis points
+      this.unitsPerPxUp = (worldHeight / view.size.y) * Math.sign(cos);
+    } else {
+      this.drag = new DofDrag("translate", pivot.clone(), a, view.camera, view.size);
+      this.drag.begin(rayAt(start, view), start);
+    }
+  }
+
+  /** Distance moved along the axis for the fingers now. */
+  distance(fingersPx: THREE.Vector2[]): number {
+    const now = fingersPx.length >= 2 ? midpoint(fingersPx) : fingersPx[0];
+    if (this.drag) return this.drag.update(rayAt(now, this.view), now);
+    return (this.startPx.y - now.y) * this.unitsPerPxUp;
+  }
+}
+
+/** Hold axis + 2 fingers: slide along the axis (`SlideDrag`). */
 class AxisSlide implements PlaneGesture {
   private readonly axis: THREE.Vector3;
-  private readonly drag: DofDrag;
+  private readonly drag: SlideDrag;
 
   constructor(
     axisIndex: AxisIndex,
     fingersPx: THREE.Vector2[],
     private readonly start: PlanePose,
-    private readonly view: GestureView,
+    view: GestureView,
   ) {
     this.axis = axisDirection(start.quaternion, axisIndex);
-    this.drag = new DofDrag("translate", start.position.clone(), this.axis.clone(), view.camera, view.size);
-    const mid = midpoint(fingersPx);
-    this.drag.begin(rayAt(mid, view), mid);
+    this.drag = new SlideDrag(this.axis, start.position, fingersPx, view);
   }
 
   update(fingersPx: THREE.Vector2[]): PlanePose {
-    const mid = midpoint(fingersPx);
-    const t = this.drag.update(rayAt(mid, this.view), mid);
+    const t = this.drag.distance(fingersPx);
     return {
       position: this.start.position.clone().addScaledVector(this.axis, t),
       quaternion: this.start.quaternion.clone(),

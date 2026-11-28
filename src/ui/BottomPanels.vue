@@ -114,7 +114,7 @@
               <span class="count value">{{ jointValueLabel(joint) }}</span>
               <button
                 class="mini"
-                title="Edit this joint (Joint tool): place its axis, demonstrate its ranges"
+                title="Edit this joint (Rigging tab): place its axis, demonstrate its ranges"
                 @click.stop="$emit('edit-joint', joint.id)"
               >
                 ✎
@@ -155,7 +155,7 @@
           </template>
           <div class="panel-actions">
             <button
-              title="Create a joint (Joint tool): drag from the parent part to the child part in the viewport"
+              title="Create a joint (Rigging tab): drag from the parent part to the child part in the viewport"
               @click="$emit('new-joint')"
             >
               New joint
@@ -242,7 +242,7 @@ function jointTooltip(joint: Joint): string {
   const ranges = JOINT_DOF_NAMES.filter((d) => dofUnlocked(joint.dofs[d]))
     .map((d) => `${DOF_LABELS[d]} ${dofRangeLabel(joint, d)}`)
     .join(", ");
-  return `${jointKindLabel(joint)} joint${ranges ? ` — ${ranges}` : ""}. Click to drive it (Articulate tool); ✎ edits it.`;
+  return `${jointKindLabel(joint)} joint${ranges ? ` — ${ranges}` : ""}. Click to drive it (Posing tab); ✎ edits it.`;
 }
 
 const panels: PanelName[] = ["articulations", "poses", "parts"];
@@ -256,7 +256,7 @@ const headerTooltips: Record<PanelName, string> = {
   parts: "Parts — group strokes into parts (Parts tab)",
   poses: "Saved poses — snapshots of every stroke's placement",
   articulations:
-    "Joints between parts — create them and demonstrate their ranges (Joint tab)",
+    "Joints between parts — create them and demonstrate their ranges (Rigging tab)",
 };
 </script>
 

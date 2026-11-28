@@ -14,18 +14,10 @@ import {
 import { HIGHLIGHT_COLORS, type StrokeRenderer } from "../engine/StrokeRenderer";
 import type { HoldTarget, SketchPlaneWidget } from "../engine/SketchPlaneWidget";
 import { PlaneManipulator } from "./PlaneManipulator";
-import { collectPickables } from "../engine/picking";
-import {
-  ANCHOR_TAP_TOLERANCE_PX,
-  pickGridAnchor,
-  pickStrokeAnchor,
-  type AnchorHit,
-} from "../engine/anchorPicking";
+import type { AnchorHit } from "../engine/anchorPicking";
+import { TAP_MAX_MS, TAP_MAX_PX, anchorTap } from "./anchorTap";
 
 const SMOOTHING_WINDOW = 4;
-/** A touch counts as a tap if it ends this soon, having moved this little. */
-const TAP_MAX_MS = 400;
-const TAP_MAX_PX = 10;
 
 /** What a single finger does in the Draw tool (TOUCH_MODE.md). The mouse
  *  and the Apple Pencil ignore it: they always draw. */
@@ -199,27 +191,9 @@ export class DrawTool {
   /** A manipulate-mode tap: remove the anchor under it, else (if `add`)
    *  anchor on the stroke under it, else on a grid line. */
   private anchorTap(event: PointerEvent, add = true): void {
-    const widget = this.widget;
-    if (!widget || !this.surface.mesh.visible) return;
-    const rect = this.viewport.renderer.domElement.getBoundingClientRect();
-    const screen = new THREE.Vector2(event.clientX - rect.left, event.clientY - rect.top);
-    const size = new THREE.Vector2(rect.width, rect.height);
-    const camera = this.viewport.camera;
-    camera.updateMatrixWorld();
-
-    const existing = widget.anchorAt(screen, size, ANCHOR_TAP_TOLERANCE_PX);
-    if (existing !== undefined) {
-      widget.removeAnchor(existing);
-      this.onAnchorTap?.("remove", widget.anchorCount);
-      return;
-    }
-    if (!add) return;
-    const strokes = collectPickables(this.viewport, this.doc, this.strokeRenderer);
-    const hit =
-      pickStrokeAnchor(screen, size, camera, strokes) ?? pickGridAnchor(screen, size, camera);
-    if (!hit) return;
-    widget.addAnchor(hit);
-    this.onAnchorTap?.("add", widget.anchorCount, hit.on);
+    if (!this.widget || !this.surface.mesh.visible) return;
+    const result = anchorTap(event, this.viewport, this.widget, this.doc, this.strokeRenderer, add);
+    if (result) this.onAnchorTap?.(result.change, result.count, result.on);
   }
 
   /** Raycast the cursor onto the drawing surface; misses are skipped, so
