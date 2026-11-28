@@ -7,7 +7,7 @@ import { cloneTransform } from "../core/types";
 import type { Viewport } from "../engine/Viewport";
 import type { StrokeRenderer } from "../engine/StrokeRenderer";
 import type { GizmoMode } from "../engine/CanvasSurface";
-import { pickStrokeAtCursor } from "../engine/picking";
+import { pickStrokeForPointer } from "../engine/picking";
 
 /**
  * Click a stroke to select it; double-click to select its whole part.
@@ -94,13 +94,7 @@ export class SelectTool {
   }
 
   private pickAt(event: MouseEvent): string | undefined {
-    const dom = this.viewport.renderer.domElement;
-    const rect = dom.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((event.clientX - rect.left) / rect.width) * 2 - 1,
-      -((event.clientY - rect.top) / rect.height) * 2 + 1,
-    );
-    return pickStrokeAtCursor(ndc, this.viewport, this.doc, this.strokeRenderer);
+    return pickStrokeForPointer(event, this.viewport, this.doc, this.strokeRenderer);
   }
 
   private onPointerDown = (event: PointerEvent): void => {

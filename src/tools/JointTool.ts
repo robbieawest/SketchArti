@@ -31,7 +31,7 @@ import {
 } from "../core/rigid";
 import type { Viewport } from "../engine/Viewport";
 import type { StrokeRenderer } from "../engine/StrokeRenderer";
-import { pickStrokeAtCursor } from "../engine/picking";
+import { pickStrokeForPointer } from "../engine/picking";
 import { dofRangeVisual } from "../engine/jointRangeVisual";
 import { posedJointFrame } from "./ArticulateTool";
 import { DofDrag } from "./dofDrag";
@@ -349,13 +349,7 @@ export class JointTool {
   }
 
   private partAt(event: PointerEvent): string | undefined {
-    const dom = this.viewport.renderer.domElement;
-    const rect = dom.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((event.clientX - rect.left) / rect.width) * 2 - 1,
-      -((event.clientY - rect.top) / rect.height) * 2 + 1,
-    );
-    const hitId = pickStrokeAtCursor(ndc, this.viewport, this.doc, this.strokeRenderer);
+    const hitId = pickStrokeForPointer(event, this.viewport, this.doc, this.strokeRenderer);
     return hitId ? this.doc.getStroke(hitId)?.partId : undefined;
   }
 

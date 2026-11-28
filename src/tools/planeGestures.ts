@@ -93,7 +93,7 @@ function toPx(p: THREE.Vector3, view: GestureView): { px: THREE.Vector2; depth: 
   };
 }
 
-function midpoint(fingers: THREE.Vector2[]): THREE.Vector2 {
+export function midpoint(fingers: THREE.Vector2[]): THREE.Vector2 {
   return fingers[0].clone().add(fingers[1]).multiplyScalar(0.5);
 }
 
@@ -108,21 +108,23 @@ function wrapAngle(a: number): number {
   return a;
 }
 
-function hitPlane(px: THREE.Vector2, plane: THREE.Plane, view: GestureView): THREE.Vector3 | undefined {
+export function hitPlane(px: THREE.Vector2, plane: THREE.Plane, view: GestureView): THREE.Vector3 | undefined {
   return rayAt(px, view).intersectPlane(plane, new THREE.Vector3()) ?? undefined;
 }
 
-function planeOf(pose: PlanePose): THREE.Plane {
+export function planeOf(pose: PlanePose): THREE.Plane {
   return new THREE.Plane().setFromNormalAndCoplanarPoint(planeNormal(pose.quaternion), pose.position);
 }
 
-/** Hold axis + 1 finger: the plane turns about the held axis like a
- * scroll wheel or a rolling log: the side facing the viewer moves the way
- * the finger moves, and dragging the plane's half-width turns it about a
- * radian. When the axis points at the viewer there is no side to roll, so
- * the finger turns it as a knob around the centre (`DofDrag`) instead. */
-class AxisRotate implements PlaneGesture {
-  private readonly axis: THREE.Vector3;
+/**
+ * A finger rolling something about an axis through `center`, like a scroll
+ * wheel or a rolling log: the side facing the viewer moves the way the
+ * finger moves; dragging `radius` worth of screen turns it about a radian
+ * (times `ROTATION_GAIN`). When the axis points at the viewer there is no
+ * side to roll, so the finger turns it as a knob around the centre
+ * (`DofDrag`) instead. Used for the plane (Fig. 6) and hinge rigging.
+ */
+export class RollDrag {
   private readonly startPx: THREE.Vector2;
   /** Screen direction the facing side moves for a positive turn, in px per
    *  radian (scroll mode). */
@@ -130,43 +132,61 @@ class AxisRotate implements PlaneGesture {
   private readonly knob?: DofDrag;
 
   constructor(
-    axisIndex: 0 | 1,
+    axis: THREE.Vector3,
+    center: THREE.Vector3,
     fingerPx: THREE.Vector2,
-    private readonly start: PlanePose,
     private readonly view: GestureView,
+    radius = ROLL_RADIUS,
   ) {
-    this.axis = axisDirection(start.quaternion, axisIndex);
     this.startPx = fingerPx.clone();
-    const center = start.position;
     const cameraPos = new THREE.Vector3().setFromMatrixPosition(view.camera.matrixWorld);
     const toViewer = cameraPos.sub(center);
-    const facing = toViewer.clone().addScaledVector(this.axis, -toViewer.dot(this.axis));
+    const facing = toViewer.clone().addScaledVector(axis, -toViewer.dot(axis));
     if (facing.length() > 0.2 * toViewer.length()) {
       facing.normalize();
-      // the facing point of a wheel of the plane's half-width, and where a
-      // small positive turn takes it
-      const front = center.clone().addScaledVector(facing, ROLL_RADIUS);
-      const tangent = new THREE.Vector3().crossVectors(this.axis, facing);
+      // the facing point of the wheel, and where a small positive turn takes it
+      const front = center.clone().addScaledVector(facing, radius);
+      const tangent = new THREE.Vector3().crossVectors(axis, facing);
       const step = 0.01;
-      const ahead = front.clone().addScaledVector(tangent, ROLL_RADIUS * step);
+      const ahead = front.clone().addScaledVector(tangent, radius * step);
       this.pxPerRadian = toPx(ahead, view).px.sub(toPx(front, view).px).divideScalar(step);
     } else {
-      this.knob = new DofDrag("rotate", center.clone(), this.axis.clone(), view.camera, view.size);
+      this.knob = new DofDrag("rotate", center.clone(), axis.clone(), view.camera, view.size);
       this.knob.begin(rayAt(fingerPx, view), fingerPx);
     }
   }
 
-  update(fingersPx: THREE.Vector2[]): PlanePose {
-    const finger = fingersPx[0];
+  /** Turn (radians, gain applied) for the finger now, from the start. */
+  angle(fingerPx: THREE.Vector2): number {
     let angle = 0;
     if (this.pxPerRadian) {
       const rate = this.pxPerRadian.lengthSq();
-      const moved = finger.clone().sub(this.startPx);
+      const moved = fingerPx.clone().sub(this.startPx);
       angle = rate > 1e-6 ? moved.dot(this.pxPerRadian) / rate : 0;
     } else if (this.knob) {
-      angle = this.knob.update(rayAt(finger, this.view), finger);
+      angle = this.knob.update(rayAt(fingerPx, this.view), fingerPx);
     }
-    const turn = new THREE.Quaternion().setFromAxisAngle(this.axis, angle * ROTATION_GAIN);
+    return angle * ROTATION_GAIN;
+  }
+}
+
+/** Hold axis + 1 finger: the plane rolls about the held axis (`RollDrag`). */
+class AxisRotate implements PlaneGesture {
+  private readonly axis: THREE.Vector3;
+  private readonly roll: RollDrag;
+
+  constructor(
+    axisIndex: 0 | 1,
+    fingerPx: THREE.Vector2,
+    private readonly start: PlanePose,
+    view: GestureView,
+  ) {
+    this.axis = axisDirection(start.quaternion, axisIndex);
+    this.roll = new RollDrag(this.axis, start.position.clone(), fingerPx, view);
+  }
+
+  update(fingersPx: THREE.Vector2[]): PlanePose {
+    const turn = new THREE.Quaternion().setFromAxisAngle(this.axis, this.roll.angle(fingersPx[0]));
     return {
       position: this.start.position.clone(),
       quaternion: turn.multiply(this.start.quaternion),
@@ -263,26 +283,25 @@ class BezelSlideSpin implements PlaneGesture {
   }
 }
 
-/** Hold centre + 1 finger: trackball orbit about the centre. + 2 fingers:
- *  the midpoint orbits and the fingers' turn spins about the view axis. */
-class CenterOrbit implements PlaneGesture {
+/**
+ * A virtual trackball about `center` the size of `radius` on screen: one
+ * finger (or two fingers' midpoint) orbits; with two fingers, their turn
+ * also spins about the view axis. Accumulates a world rotation (gain
+ * applied). Used for the plane (Fig. 6) and ball-joint rigging.
+ */
+export class TrackballDrag {
   private readonly centerPx: THREE.Vector2;
   private readonly radiusPx: number;
   private prevBall: THREE.Vector3;
   private prevPair?: number;
-  private readonly rotation = new THREE.Quaternion();
+  private readonly total = new THREE.Quaternion();
   private readonly cameraQuaternion: THREE.Quaternion;
 
-  constructor(
-    fingersPx: THREE.Vector2[],
-    private readonly start: PlanePose,
-    view: GestureView,
-  ) {
+  constructor(center: THREE.Vector3, fingersPx: THREE.Vector2[], view: GestureView, radius = 2.5) {
     this.cameraQuaternion = view.camera.getWorldQuaternion(new THREE.Quaternion());
-    this.centerPx = toPx(start.position, view).px;
-    // trackball about the size of the plane on screen
+    this.centerPx = toPx(center, view).px;
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.cameraQuaternion);
-    const edge = toPx(start.position.clone().addScaledVector(right, 2.5), view).px;
+    const edge = toPx(center.clone().addScaledVector(right, radius), view).px;
     this.radiusPx = Math.max(80, edge.distanceTo(this.centerPx));
     this.prevBall = this.ball(this.anchorPx(fingersPx));
     if (fingersPx.length >= 2) this.prevPair = pairAngle(fingersPx);
@@ -302,7 +321,8 @@ class CenterOrbit implements PlaneGesture {
     return new THREE.Vector3(x, y, z).normalize();
   }
 
-  update(fingersPx: THREE.Vector2[]): PlanePose {
+  /** The world rotation for the fingers now, accumulated from the start. */
+  rotation(fingersPx: THREE.Vector2[]): THREE.Quaternion {
     const ball = this.ball(this.anchorPx(fingersPx));
     const orbit = scaleRotation(
       new THREE.Quaternion().setFromUnitVectors(this.prevBall, ball),
@@ -324,10 +344,28 @@ class CenterOrbit implements PlaneGesture {
       .clone()
       .multiply(step)
       .multiply(this.cameraQuaternion.clone().invert());
-    this.rotation.premultiply(world);
+    this.total.premultiply(world);
+    return this.total.clone();
+  }
+}
+
+/** Hold centre + 1 finger: trackball orbit about the centre. + 2 fingers:
+ *  the midpoint orbits and the fingers' turn spins about the view axis. */
+class CenterOrbit implements PlaneGesture {
+  private readonly ball: TrackballDrag;
+
+  constructor(
+    fingersPx: THREE.Vector2[],
+    private readonly start: PlanePose,
+    view: GestureView,
+  ) {
+    this.ball = new TrackballDrag(start.position, fingersPx, view);
+  }
+
+  update(fingersPx: THREE.Vector2[]): PlanePose {
     return {
       position: this.start.position.clone(),
-      quaternion: this.rotation.clone().multiply(this.start.quaternion),
+      quaternion: this.ball.rotation(fingersPx).multiply(this.start.quaternion),
     };
   }
 }

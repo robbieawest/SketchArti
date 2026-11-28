@@ -32,10 +32,10 @@ const BEZEL_EDGE_COLOR = 0x4b5a6b;
 const CENTER_COLOR = 0x2b3038;
 
 /** Line widths and dot sizes, CSS px. */
-const AXIS_WIDTH = 4;
-const AXIS_HELD_WIDTH = 7;
-const BEZEL_EDGE_WIDTH = 2;
-const BEZEL_EDGE_HELD_WIDTH = 4;
+const AXIS_WIDTH = 3;
+const AXIS_HELD_WIDTH = 5.5;
+const BEZEL_EDGE_WIDTH = 1.5;
+const BEZEL_EDGE_HELD_WIDTH = 3;
 const KNOB_SIZE = 18;
 const CENTER_SIZE = 15;
 /** Ring shown around a held centre, so it shows past the finger. */

@@ -169,3 +169,32 @@ export function pickStrokeOnScreen(
     tolerancePx,
   )?.strokeId;
 }
+
+/**
+ * The stroke under a pointer event: the mouse keeps the original pick
+ * (`pickStrokeAtCursor`), a finger or pen gets a screen-space reach
+ * (`MARK_TOLERANCE_PX`) since a fingertip is far less precise.
+ */
+export function pickStrokeForPointer(
+  event: MouseEvent,
+  viewport: Viewport,
+  doc: SketchDocument,
+  strokeRenderer: StrokeRenderer,
+): string | undefined {
+  const rect = viewport.renderer.domElement.getBoundingClientRect();
+  const pointerType = "pointerType" in event ? (event as PointerEvent).pointerType : "mouse";
+  if (pointerType === "touch" || pointerType === "pen") {
+    return pickStrokeOnScreen(
+      new THREE.Vector2(event.clientX - rect.left, event.clientY - rect.top),
+      viewport,
+      doc,
+      strokeRenderer,
+      markTolerance(pointerType),
+    );
+  }
+  const ndc = new THREE.Vector2(
+    ((event.clientX - rect.left) / rect.width) * 2 - 1,
+    -((event.clientY - rect.top) / rect.height) * 2 + 1,
+  );
+  return pickStrokeAtCursor(ndc, viewport, doc, strokeRenderer);
+}

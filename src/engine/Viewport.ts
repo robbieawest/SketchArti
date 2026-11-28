@@ -52,6 +52,14 @@ export class Viewport {
   private cameraActivityReported = false;
   private readonly cameraActivityListeners = new Set<(active: boolean) => void>();
   private readonly pensDown = new Set<number>();
+  private readonly touchesDown = new Set<number>();
+  private oneFingerOrbit = true;
+  /** A lone finger that landed on something the tool wants (it doesn't
+   *  orbit while down). */
+  private toolTouch?: number;
+  /** Asked for a lone finger touching down: true = the active tool wants
+   *  it (e.g. it's on a stroke), so it shouldn't orbit the camera. */
+  touchWantedByTool?: (event: PointerEvent) => boolean;
   /** Sees every finger touch-down before the tools and camera do; returning
    *  true claims it, and neither the tools nor the camera get it. */
   touchInterceptor?: (event: PointerEvent) => boolean;
@@ -151,9 +159,15 @@ export class Viewport {
   /** Whether one finger orbits the camera (true) or belongs to the active
    *  tool (false). Two fingers always pinch-zoom and pan. */
   setOneFingerOrbit(orbit: boolean): void {
-    this.controls.touches.one = orbit
-      ? CameraControls.ACTION.TOUCH_ROTATE
-      : CameraControls.ACTION.NONE;
+    this.oneFingerOrbit = orbit;
+    this.applyOneFinger();
+  }
+
+  private applyOneFinger(): void {
+    this.controls.touches.one =
+      this.oneFingerOrbit && this.toolTouch === undefined
+        ? CameraControls.ACTION.TOUCH_ROTATE
+        : CameraControls.ACTION.NONE;
   }
 
   private onTouchFilter = (event: PointerEvent): void => {
@@ -165,12 +179,25 @@ export class Viewport {
       return;
     }
     if (event.pointerType === "touch") {
-      if (this.pensDown.size > 0 || this.touchInterceptor?.(event)) event.stopPropagation();
+      if (this.pensDown.size > 0 || this.touchInterceptor?.(event)) {
+        event.stopPropagation();
+        return;
+      }
+      if (this.touchesDown.size === 0 && this.touchWantedByTool?.(event)) {
+        this.toolTouch = event.pointerId;
+        this.applyOneFinger();
+      }
+      this.touchesDown.add(event.pointerId);
     }
   };
 
   private onPenUp = (event: PointerEvent): void => {
     this.pensDown.delete(event.pointerId);
+    this.touchesDown.delete(event.pointerId);
+    if (event.pointerId === this.toolTouch) {
+      this.toolTouch = undefined;
+      this.applyOneFinger();
+    }
   };
 
   /** Notifies when the user starts/stops driving the camera (drag with a

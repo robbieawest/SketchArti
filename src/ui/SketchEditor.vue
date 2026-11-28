@@ -233,10 +233,8 @@
             Redo
           </button>
         </div>
-        <div class="group">
-          <span class="caption">View</span>
+        <div v-if="STUDY_CONFIG.guides.length > 1" class="group">
           <select
-            v-if="STUDY_CONFIG.guides.length > 1"
             v-model="guideKind"
             :disabled="!guideReady"
             title="Show a faint trace of the reference model to help with proportions"
@@ -245,6 +243,8 @@
               {{ GUIDE_LABELS[kind] }}
             </option>
           </select>
+        </div>
+        <div class="group">
           <button
             :class="{ active: !sketchVisible }"
             title="Show or hide all sketch strokes (drawing and selection still work)"
@@ -314,6 +314,9 @@ import { setRibbonWidthScale } from "../engine/ribbon";
 /** On touch, strokes render this much thicker (display only). */
 const TOUCH_STROKE_SCALE = 2;
 import { StrokeMarker, type MarkKind } from "../tools/StrokeMarker";
+import { TouchRigTool, type RigRefusal } from "../tools/TouchRigTool";
+import { pickStrokeOnScreen, MARK_TOLERANCE_PX } from "../engine/picking";
+import * as THREE from "three";
 import { EraseTool } from "../tools/EraseTool";
 import { SelectTool } from "../tools/SelectTool";
 import { SegmentTool, type SegmentMode } from "../tools/SegmentTool";
@@ -443,6 +446,7 @@ let jointLines: JointLines | undefined;
 let guide: ReferenceGuide | undefined;
 let planeWidget: SketchPlaneWidget | undefined;
 let strokeMarker: StrokeMarker | undefined;
+let touchRig: TouchRigTool | undefined;
 
 const activeTool = ref<ToolName>("none");
 /** Explode mode persists across tool switches so you can draw, select, etc.
@@ -558,10 +562,21 @@ const holdButtons = computed<MarkKind[]>(() =>
   activeTool.value === "draw" ? ["erase"] : activeTool.value === "segment" ? ["add", "remove"] : [],
 );
 
+const RIG_LABELS: Record<string, string> = {
+  hinge: "hinge",
+  axisSlide: "slider along the axis",
+  planeSlide: "slider in the plane",
+  ball: "ball joint",
+};
+
 const hint = computed(() => {
   if (holdKind.value) return HOLD_HINTS[holdKind.value];
+  if (flashHint.value) return flashHint.value;
   switch (activeTool.value) {
     case "joint":
+      if (touchUi.value && !armedDof.value) {
+        return "Drag from a parent part to a child to connect them · hold an axis, the border or the centre of the plane and drag a part to set its joint (axis: hinge, 2 fingers slide; border: slide; centre: ball) · place the plane in Draw";
+      }
       if (!editingJointId.value) {
         return "Drag from a parent part to a child part to create a joint; click a part to edit its joint";
       }
@@ -600,6 +615,28 @@ onMounted(() => {
   drawTool = new DrawTool(viewport, surface, doc, undoStack, strokeRenderer);
   planeWidget = new SketchPlaneWidget(viewport, surface);
   strokeMarker = new StrokeMarker(viewport, doc, strokeRenderer);
+  touchRig = new TouchRigTool(viewport, surface, planeWidget, doc, undoStack, strokeRenderer);
+  touchRig.onRigged = (kind, jointId) => {
+    emit("panel", "rigging", "touch-rig", { kind, jointId });
+    flash(`Joint set: ${RIG_LABELS[kind]}`);
+  };
+  touchRig.onRefused = (reason) => flash(RIG_REFUSALS[reason]);
+  // a lone finger on a stroke belongs to the tool (select, pose, connect…),
+  // not the camera
+  viewport.touchWantedByTool = (event) => {
+    const tool = activeTool.value;
+    if (tool === "draw" || tool === "none" || !viewport || !strokeRenderer) return false;
+    const rect = viewport.renderer.domElement.getBoundingClientRect();
+    return (
+      pickStrokeOnScreen(
+        new THREE.Vector2(event.clientX - rect.left, event.clientY - rect.top),
+        viewport,
+        doc,
+        strokeRenderer,
+        MARK_TOLERANCE_PX.touch,
+      ) !== undefined
+    );
+  };
   strokeMarker.onTrail = (trails) => {
     markTrails.value = trails.map((t) => t.map((p) => `${p.x},${p.y}`).join(" "));
   };
@@ -665,6 +702,8 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  touchRig?.detach();
+  clearTimeout(flashTimer);
   window.removeEventListener("keydown", onKeyDown);
   viewportEl.value?.removeEventListener("pointerdown", onAnyPointerDown, { capture: true });
   unsubscribeDoc();
@@ -808,10 +847,39 @@ function applyTouchState(): void {
   drawTool.fingerMode = fingerMode.value;
   viewport.setOneFingerOrbit(!drawing || fingerMode.value === "manipulate");
   surface?.suppressGizmo("touch", touchUi.value);
-  planeWidget?.setEnabled(touchUi.value && fingerMode.value === "manipulate");
+  planeWidget?.setEnabled(
+    touchUi.value &&
+      ((drawing && fingerMode.value === "manipulate") || activeTool.value === "joint"),
+  );
   setRibbonWidthScale(touchUi.value ? TOUCH_STROKE_SCALE : 1);
+  syncPlaneAndRig();
   viewport.invalidate();
 }
+
+/** The drawing plane shows in the Draw tab, and on touch also in the Joint
+ *  tab, where its handles rig joints (`TouchRigTool`). */
+function syncPlaneAndRig(): void {
+  const tool = activeTool.value;
+  const rigging = touchUi.value && tool === "joint";
+  surface?.setVisible((tool === "draw" || rigging) && canvasVisible.value);
+  touchRig?.detach();
+  if (rigging) touchRig?.attach();
+}
+
+/** A short-lived hint (e.g. why a rigging drag did nothing). */
+const flashHint = ref<string | null>(null);
+let flashTimer: ReturnType<typeof setTimeout> | undefined;
+function flash(message: string): void {
+  flashHint.value = message;
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => (flashHint.value = null), 3500);
+}
+
+const RIG_REFUSALS: Record<RigRefusal, string> = {
+  exploded: "Collapse the parts first: joints are rigged at the original placement",
+  "no-parent": "Connect this part to its parent first: drag from the parent part to this one",
+  "curved-slider": "Holding the border with two fingers would be a curved slider, which isn't supported: drag with one finger",
+};
 watch([touchUi, fingerMode, activeTool], applyTouchState);
 
 function setJointAxis(label: string, axis: Vec3 | "flip"): void {
@@ -834,7 +902,7 @@ function activate(tool: ToolName): void {
   attachedHandler?.attach();
   // the drawing plane only participates in drawing; elsewhere it would
   // obstruct clicks on strokes
-  surface?.setVisible(tool === "draw" && canvasVisible.value);
+  syncPlaneAndRig();
 
   if (tool === "segment") {
     // segmentation needs a target part: create one if none exists yet, and
@@ -1019,7 +1087,7 @@ function setGizmoMode(mode: GizmoMode): void {
 
 function toggleCanvasVisible(): void {
   canvasVisible.value = !canvasVisible.value;
-  surface?.setVisible(canvasVisible.value);
+  syncPlaneAndRig();
 }
 
 function onKeyDown(event: KeyboardEvent): void {

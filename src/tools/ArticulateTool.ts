@@ -30,7 +30,7 @@ import {
 } from "../core/rigid";
 import type { Viewport } from "../engine/Viewport";
 import type { StrokeRenderer } from "../engine/StrokeRenderer";
-import { pickStrokeAtCursor } from "../engine/picking";
+import { pickStrokeForPointer } from "../engine/picking";
 import { JointAxisGuide } from "../engine/JointAxisGuide";
 import { MotionGuide } from "../engine/motionGuide";
 import { DofDrag } from "./dofDrag";
@@ -163,8 +163,7 @@ export class ArticulateTool {
     }
     if (this.doc.exploded) return; // rest pivots don't apply while exploded
     const { ray, px, size } = this.cursor(event);
-    const ndc = new THREE.Vector2((px.x / size.x) * 2 - 1, -(px.y / size.y) * 2 + 1);
-    const hitId = pickStrokeAtCursor(ndc, this.viewport, this.doc, this.strokeRenderer);
+    const hitId = pickStrokeForPointer(event, this.viewport, this.doc, this.strokeRenderer);
     const partId = hitId ? this.doc.getStroke(hitId)?.partId : undefined;
     if (!partId) {
       this.deselect();

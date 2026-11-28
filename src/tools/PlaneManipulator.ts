@@ -11,6 +11,15 @@ const TAP_MAX_PX = 10;
 interface Finger {
   pointerId: number;
   px: THREE.Vector2;
+  /** Where the finger first touched (what it landed on decides the drag). */
+  landing: THREE.Vector2;
+}
+
+/** A tool's own handling of a hold's drag (e.g. rigging a part). */
+export interface HoldDrag {
+  update(fingersPx: THREE.Vector2[]): void;
+  /** The dragging fingers changed or lifted. */
+  end(): void;
 }
 
 /**
@@ -29,11 +38,22 @@ export class PlaneManipulator {
   onTap?: (event: PointerEvent) => void;
   /** A drag moved the plane (once per drag, when its fingers change or lift). */
   onMoved?: (hold: HoldTarget["kind"], fingers: number) => void;
+  /** Offered every drag first (the dragging fingers' landing points and
+   *  current positions, in order); return a `HoldDrag` to take it over, or
+   *  undefined to move the plane. */
+  dragOverride?: (
+    hold: HoldTarget,
+    landings: THREE.Vector2[],
+    now: THREE.Vector2[],
+  ) => HoldDrag | undefined;
+  /** The held finger lifted (after any drag ended). */
+  onHoldEnd?: (hold: HoldTarget) => void;
 
   private readonly touchesDown = new Set<number>();
   private hold?: Finger & { target: HoldTarget; time: number; start: THREE.Vector2; dragged: boolean };
   private drags: Finger[] = [];
   private gesture?: PlaneGesture;
+  private custom?: HoldDrag;
   private gestureMoved = false;
 
   constructor(
@@ -65,7 +85,7 @@ export class PlaneManipulator {
       // further fingers drag (two at most; extras are swallowed)
       if (this.drags.length < 2) {
         this.endSegment();
-        this.drags.push({ pointerId: event.pointerId, px });
+        this.drags.push({ pointerId: event.pointerId, px, landing: px.clone() });
         this.hold.dragged = true;
         this.startSegment();
       }
@@ -77,6 +97,7 @@ export class PlaneManipulator {
     this.hold = {
       pointerId: event.pointerId,
       px,
+      landing: px.clone(),
       start: px.clone(),
       target,
       time: performance.now(),
@@ -94,8 +115,13 @@ export class PlaneManipulator {
       return;
     }
     const drag = this.drags.find((d) => d.pointerId === event.pointerId);
-    if (!drag || !this.gesture) return;
+    if (!drag) return;
     drag.px = px;
+    if (this.custom) {
+      this.custom.update(this.drags.map((d) => d.px));
+      return;
+    }
+    if (!this.gesture) return;
     const pose = this.gesture.update(this.drags.map((d) => d.px));
     this.surface.placeAt(pose.position, pose.quaternion, true);
     this.gestureMoved = true;
@@ -128,6 +154,12 @@ export class PlaneManipulator {
       this.gesture = undefined;
       return;
     }
+    this.custom = this.dragOverride?.(
+      this.hold.target,
+      this.drags.map((d) => d.landing.clone()),
+      this.drags.map((d) => d.px.clone()),
+    );
+    if (this.custom) return;
     this.viewport.camera.updateMatrixWorld();
     const mesh = this.surface.mesh;
     this.gesture = startPlaneGesture(
@@ -140,6 +172,10 @@ export class PlaneManipulator {
   }
 
   private endSegment(): void {
+    if (this.custom) {
+      this.custom.end();
+      this.custom = undefined;
+    }
     if (this.hold && this.gesture && this.gestureMoved) {
       this.onMoved?.(this.hold.target.kind, this.drags.length);
     }
@@ -149,7 +185,9 @@ export class PlaneManipulator {
 
   private release(): void {
     this.endSegment();
+    const hold = this.hold;
     this.hold = undefined;
+    if (hold) this.onHoldEnd?.(hold.target);
     this.drags = [];
     this.widget.setHeld(null);
   }
