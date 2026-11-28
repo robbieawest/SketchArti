@@ -7,7 +7,7 @@
          column) · hint (bottom of the free area). The grid itself lets
          pointer events through to the canvas; only its contents take them. -->
     <div class="overlay">
-      <nav class="palette" aria-label="Tools">
+      <nav class="palette" :class="{ compact: touchUi }" aria-label="Tools">
         <button
           v-for="tool in TOOL_BUTTONS"
           :key="tool.name"
@@ -17,7 +17,7 @@
           @click="toggleTool(tool.name)"
         >
           <span class="tool-label">{{ tool.label }}</span>
-          <kbd>{{ tool.key }}</kbd>
+          <kbd v-if="!touchUi">{{ tool.key }}</kbd>
         </button>
       </nav>
 
@@ -25,34 +25,36 @@
         <!-- options for the active tool -->
         <div class="options">
           <template v-if="activeTool === 'draw'">
-            <div v-if="touchUi" class="group finger-mode" role="radiogroup" aria-label="What one finger does">
-              <span class="caption">Finger</span>
+            <div v-if="touchUi" class="group finger-mode" role="radiogroup" aria-label="Touch mode">
               <button
                 role="radio"
+                aria-label="Draw"
                 :aria-checked="fingerMode === 'draw'"
                 :class="{ active: fingerMode === 'draw' }"
-                title="One finger draws on the plane; two fingers pan and zoom"
+                title="Draw — one finger draws; two fingers pan and zoom"
                 @click="setFingerMode('draw')"
               >
-                ✏️ Draw
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 20l4-1 11-11-3-3L5 16l-1 4z" />
+                  <path d="M14 7l3 3" />
+                </svg>
               </button>
               <button
                 role="radio"
+                aria-label="Manipulate"
                 :aria-checked="fingerMode === 'manipulate'"
                 :class="{ active: fingerMode === 'manipulate' }"
-                title="Tap strokes or grid lines to anchor the plane; drag to orbit; two fingers pan and zoom"
+                title="Manipulate — tap strokes or grid lines to anchor the plane; drag to orbit; two fingers pan and zoom"
                 @click="setFingerMode('manipulate')"
               >
-                ✋ Manipulate
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M8 12V5.5a1.5 1.5 0 0 1 3 0V11" />
+                  <path d="M11 10V4.5a1.5 1.5 0 0 1 3 0V11" />
+                  <path d="M14 10.5V6a1.5 1.5 0 0 1 3 0v7.5c0 4-2.5 6.5-6 6.5-2.6 0-4-1.2-5.4-3.2L3.8 14a1.5 1.5 0 0 1 2.4-1.8L8 14" />
+                </svg>
               </button>
             </div>
-            <div v-if="touchUi && anchorCount > 0" class="group">
-              <span class="caption">Anchors {{ anchorCount }}/3</span>
-              <button title="Remove the plane's anchors (the plane stays where it is)" @click="clearAnchors">
-                Clear
-              </button>
-            </div>
-            <div class="group">
+            <div v-if="!touchUi" class="group">
               <span class="caption">Plane</span>
               <button
                 v-for="o in ORIENTATIONS"
@@ -76,7 +78,7 @@
                 {{ canvasVisible ? "Hide" : "Show" }}
               </button>
             </div>
-            <div class="group">
+            <div v-if="!touchUi" class="group">
               <span class="caption">Gizmo</span>
               <button
                 title="What the plane's gizmo does — press T (move), R (rotate) or S (scale), or click to cycle"
@@ -391,7 +393,6 @@ const touchUi = ref(
   typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true,
 );
 const fingerMode = ref<FingerMode>("draw");
-const anchorCount = ref(0);
 const canUndo = ref(false);
 const canRedo = ref(false);
 
@@ -474,9 +475,6 @@ onMounted(() => {
   surface = new CanvasSurface(viewport);
   drawTool = new DrawTool(viewport, surface, doc, undoStack, strokeRenderer);
   planeWidget = new SketchPlaneWidget(viewport, surface);
-  planeWidget.onAnchorsChanged = (count) => {
-    anchorCount.value = count;
-  };
   drawTool.widget = planeWidget;
   drawTool.onAnchorTap = (change, count, on) => {
     emit("panel", "sketching", change === "add" ? "plane-anchor" : "plane-anchor-remove", {
@@ -623,11 +621,6 @@ function setFingerMode(mode: FingerMode): void {
   if (mode === fingerMode.value) return;
   fingerMode.value = mode;
   emit("panel", "sketching", "finger-mode", { mode });
-}
-
-function clearAnchors(): void {
-  planeWidget?.clearAnchors();
-  emit("panel", "sketching", "clear-anchors");
 }
 
 /** Push the touch settings into the engine: one finger orbits except in
@@ -942,6 +935,10 @@ function onKeyDown(event: KeyboardEvent): void {
   cursor: pointer;
 }
 
+.palette.compact .tool {
+  min-width: 0;
+}
+
 .tool:hover {
   background: #fff3d6;
 }
@@ -1030,9 +1027,20 @@ function onKeyDown(event: KeyboardEvent): void {
 }
 
 .finger-mode button {
-  height: 38px;
-  padding: 0 14px;
-  font-size: 1.02em;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  padding: 0;
+}
+
+.finger-mode svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .part-chip {

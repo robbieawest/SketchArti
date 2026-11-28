@@ -93,8 +93,6 @@ export class Viewport {
     container.addEventListener("pointerdown", this.onTouchFilter, { capture: true });
     window.addEventListener("pointerup", this.onPenUp);
     window.addEventListener("pointercancel", this.onPenUp);
-    // Safari's page pinch-zoom would fight the canvas's own pinch
-    document.addEventListener("gesturestart", preventDefault);
 
     window.addEventListener("keydown", this.onKeyDown);
     window.addEventListener("keyup", this.onKeyUp);
@@ -218,7 +216,6 @@ export class Viewport {
     this.container.removeEventListener("pointerdown", this.onTouchFilter, { capture: true });
     window.removeEventListener("pointerup", this.onPenUp);
     window.removeEventListener("pointercancel", this.onPenUp);
-    document.removeEventListener("gesturestart", preventDefault);
     this.resizeObserver.disconnect();
     this.controls.dispose();
     this.renderer.dispose();
@@ -261,8 +258,4 @@ export class Viewport {
       this.controls.mouseButtons.left = CameraControls.ACTION.NONE;
     }
   };
-}
-
-function preventDefault(event: Event): void {
-  event.preventDefault();
 }
