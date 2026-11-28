@@ -342,9 +342,6 @@ export class JointTool {
 
     if (this.connectMoved && candidate) {
       this.createJoint(parent, candidate);
-    } else if (!this.connectMoved && this.planeRigging && event.pointerType !== "mouse") {
-      // touch rigging: a tap anchors the sketch plane (TouchRigTool), it
-      // doesn't select
     } else if (!this.connectMoved) {
       // plain click: edit the joint driving this part, if any
       const driver = this.doc.allJoints().find((j) => j.childPartId === parent);

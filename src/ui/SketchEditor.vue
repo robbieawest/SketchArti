@@ -156,7 +156,7 @@
           </template>
 
           <template v-else-if="activeTool === 'segment'">
-            <div class="group">
+            <div v-if="!touchUi" class="group">
               <button
                 :disabled="partsList.length === 0 && !explodeMode"
                 :title="
@@ -239,17 +239,6 @@
               </select>
             </div>
           </template>
-          <template v-if="activeTool === 'none' && explodeMode">
-            <div class="group">
-              <span class="caption">Exploded</span>
-              <button
-                title="Turn explode off — every part returns to its original placement"
-                @click="toggleExplode"
-              >
-                Collapse
-              </button>
-            </div>
-          </template>
         </div>
       </div>
 
@@ -265,6 +254,16 @@
             @click="undoStack.redo()"
           >
             Redo
+          </button>
+        </div>
+        <!-- shown whenever the parts are spread out, in every tab -->
+        <div v-if="explodeMode" class="group">
+          <button
+            class="collapse"
+            title="Collapse — every part returns to its original placement"
+            @click="collapseExplode"
+          >
+            Collapse
           </button>
         </div>
         <div v-if="STUDY_CONFIG.guides.length > 1" class="group">
@@ -383,6 +382,8 @@ import { SegmentTool, type SegmentMode } from "../tools/SegmentTool";
 import { ArticulateTool } from "../tools/ArticulateTool";
 import { JointTool } from "../tools/JointTool";
 import { ExplodeTool } from "../tools/ExplodeTool";
+import { PartHoldGestures, type PartHoldMode } from "../tools/PartHoldGestures";
+import { alignedQuaternion } from "../core/planeAnchors";
 import BottomPanels, { type PanelName } from "./BottomPanels.vue";
 import type { SketchDocument } from "../core/SketchDocument";
 import {
@@ -497,6 +498,7 @@ interface ToolHandler {
 let tools: Record<Exclude<ToolName, "none">, ToolHandler> | undefined;
 let attachedHandler: ToolHandler | null = null;
 let explodeTool: ExplodeTool | undefined;
+let partHold: PartHoldGestures | undefined;
 let drawTool: DrawTool | undefined;
 let selectTool: SelectTool | undefined;
 let segmentTool: SegmentTool | undefined;
@@ -681,6 +683,7 @@ const helpTip = computed<HelpTip | null>(() => {
           : {
               title: "Rigging · Rig",
               items: [
+                ["Tap a part", "selects its joint; the plane moves onto it (tap empty space to get your plane back)"],
                 ["Drag from a parent part to a child", "connects them"],
                 ["Hold an axis, drag a part", "hinge about that axis; with 2 fingers, a slider along it"],
                 ["Hold the border, drag a part", "slider in the plane"],
@@ -742,8 +745,33 @@ const helpTip = computed<HelpTip | null>(() => {
         items: [
           ["Active part", activePart.value?.name ?? "none"],
           ...(touchUi.value
-            ? ([["Hold + or −, squiggle", "adds strokes to the active part / takes them out"]] as [string, string][])
+            ? ([
+                ["Hold + or −, squiggle", "adds strokes to the active part / takes them out"],
+                ["Hold a part, drag outward on empty space", "explodes the other parts away from it"],
+                ["Collapse (top right)", "puts them back"],
+              ] as [string, string][])
             : []),
+        ],
+      };
+    case "select":
+      return touchUi.value
+        ? {
+            title: "Select",
+            items: [
+              ["Tap a stroke", "selects it"],
+              ["Hold a part, drag outward on empty space", "explodes the other parts away from it"],
+            ],
+          }
+        : null;
+    case "articulate":
+      if (!touchUi.value) return null;
+      return {
+        title: "Posing",
+        items: [
+          ["Drag a part", "moves its joint"],
+          ["Hold a part, drag a part it carries", "moves just that part's joint; the held part stays put"],
+          ["…with two fingers", "moves every joint between them (IK)"],
+          ["Drag empty space", "orbits; two fingers pan and zoom"],
         ],
       };
     case "none":
@@ -751,8 +779,10 @@ const helpTip = computed<HelpTip | null>(() => {
         ? {
             title: "Exploded",
             items: [
-              ["Drag away from the model's centre", "spreads the parts further"],
-              ["Collapse", "puts them back"],
+              touchUi.value
+                ? ["Hold a part, drag outward on empty space", "spreads the others further"]
+                : ["Drag away from the model's centre", "spreads the parts further"],
+              ["Collapse (top right)", "puts them back"],
             ],
           }
         : null;
@@ -783,7 +813,7 @@ onMounted(() => {
   // not the camera
   viewport.touchWantedByTool = (event) => {
     const tool = activeTool.value;
-    if (tool === "draw" || tool === "none" || !viewport || !strokeRenderer) return false;
+    if (tool === "draw" || !viewport || !strokeRenderer) return false;
     if (tool === "joint" && rigMode.value === "manipulate") return false; // plane only
     const rect = viewport.renderer.domElement.getBoundingClientRect();
     return (
@@ -842,6 +872,13 @@ onMounted(() => {
   };
   jointLines = new JointLines(doc, viewport);
   explodeTool = new ExplodeTool(viewport, doc, undoStack);
+  partHold = new PartHoldGestures(viewport, doc, strokeRenderer, explodeTool, articulateTool);
+  partHold.mode = partHoldMode;
+  partHold.onGesture = (kind, phase) => {
+    if (phase !== "end") return;
+    if (kind === "explode") emit("panel", "segmenting", "touch-explode");
+    else emit("panel", "posing", "touch-pose", { kind: kind === "pose-ik" ? "ik" : "fk" });
+  };
   tools = {
     draw: drawTool,
     erase: new EraseTool(viewport, doc, undoStack, strokeRenderer),
@@ -873,6 +910,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  partHold?.detach();
   touchRig?.detach();
   clearTimeout(flashTimer);
   window.removeEventListener("keydown", onKeyDown);
@@ -1034,6 +1072,7 @@ function applyTouchState(): void {
   viewport.setOneFingerOrbit(!drawing || fingerMode.value === "manipulate");
   surface?.suppressGizmo("touch", touchUi.value);
   surface?.setBaseScale(touchUi.value ? TOUCH_PLANE_SCALE : 1);
+  if (segmentTool) segmentTool.fingerPaint = !touchUi.value;
   planeWidget?.setEnabled(
     touchUi.value &&
       ((drawing && fingerMode.value === "manipulate") || activeTool.value === "joint"),
@@ -1057,6 +1096,58 @@ function syncPlaneAndRig(): void {
   jointTool?.setTouchInput(!rigging || rigMode.value === "rig");
 }
 
+/** The plane the user had (for drawing) while touch rigging borrows it. */
+let drawingPlane: { position: THREE.Vector3; quaternion: THREE.Quaternion } | undefined;
+
+/**
+ * Touch rigging: selecting a joint moves the sketch plane onto it (pivot at
+ * the centre, joint axis along the blue X axis, face toward the viewer), so
+ * holding that axis re-rigs it about the same line. Deselecting it, or
+ * leaving the tab, puts back the plane the user had. A plane already
+ * holding the joint (pivot at its centre, axis along or in it, e.g. right
+ * after rigging with it) isn't moved.
+ */
+function syncPlaneToJoint(): void {
+  if (!surface || !viewport) return;
+  const joint =
+    touchUi.value && activeTool.value === "joint" && editingJointId.value
+      ? doc.getJoint(editingJointId.value)
+      : undefined;
+  const mesh = surface.mesh;
+  if (!joint) {
+    if (drawingPlane) {
+      surface.placeAt(drawingPlane.position, drawingPlane.quaternion, true);
+      drawingPlane = undefined;
+    }
+    return;
+  }
+  drawingPlane ??= { position: mesh.position.clone(), quaternion: mesh.quaternion.clone() };
+  const offset = doc.getPart(joint.childPartId)?.explodeOffset;
+  const pivot = new THREE.Vector3(
+    joint.pivot.x + (offset?.x ?? 0),
+    joint.pivot.y + (offset?.y ?? 0),
+    joint.pivot.z + (offset?.z ?? 0),
+  );
+  const axis = new THREE.Vector3(joint.axis.x, joint.axis.y, joint.axis.z).normalize();
+  const normalNow = new THREE.Vector3(0, 0, 1).applyQuaternion(mesh.quaternion);
+  const along = Math.abs(axis.dot(normalNow));
+  if (mesh.position.distanceTo(pivot) < 1e-4 && (along < 1e-4 || along > 1 - 1e-4)) return;
+  const toViewer = viewport.camera.position.clone().sub(pivot);
+  let normal = toViewer.addScaledVector(axis, -toViewer.dot(axis));
+  if (normal.lengthSq() < 1e-9) {
+    normal = new THREE.Vector3(0, 1, 0).addScaledVector(axis, -axis.y);
+    if (normal.lengthSq() < 1e-9) normal = new THREE.Vector3(1, 0, 0).addScaledVector(axis, -axis.x);
+  }
+  normal.normalize();
+  surface.placeAt(
+    pivot,
+    alignedQuaternion({ x: normal.x, y: normal.y, z: normal.z }, { x: axis.x, y: axis.y, z: axis.z }),
+    true,
+  );
+}
+
+watch([editingJointId, activeTool, touchUi, docVersion], syncPlaneToJoint);
+
 /** A short-lived hint (e.g. why a rigging drag did nothing). */
 const flashHint = ref<string | null>(null);
 let flashTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1078,8 +1169,25 @@ function setJointAxis(label: string, axis: Vec3 | "flip"): void {
   emit("panel", "rigging", "set-joint-axis", { axis: label });
 }
 
+/** Tabs where holding a part + dragging with another finger does
+ *  something on touch (`PartHoldGestures`). */
+function partHoldMode(): PartHoldMode {
+  if (!touchUi.value) return "off";
+  switch (activeTool.value) {
+    case "segment":
+    case "select":
+    case "none":
+      return "explode";
+    case "articulate":
+      return "pose";
+    default:
+      return "off";
+  }
+}
+
 function activate(tool: ToolName): void {
   if (!tools) return;
+  partHold?.detach();
   attachedHandler?.detach();
   strokeRenderer?.clearHighlights(); // each tool re-applies its own
   const changed = tool !== activeTool.value;
@@ -1094,6 +1202,8 @@ function activate(tool: ToolName): void {
   // the drawing plane only participates in drawing; elsewhere it would
   // obstruct clicks on strokes
   syncPlaneAndRig();
+  // after the tools: it claims touches only where no plane widget does
+  if (["segment", "select", "none", "articulate"].includes(tool)) partHold?.attach();
 
   if (tool === "segment") {
     // segmentation needs a target part: create one if none exists yet, and
@@ -1204,14 +1314,22 @@ function removePart(partId: string): void {
   emit("panel", "segmenting", "remove-part", { partId });
 }
 
+/** Put every part back (one undo step), staying in the current tab. */
+function collapseExplode(): void {
+  if (!explodeMode.value) return;
+  explodeMode.value = false;
+  // drop the drag handler if it was attached, then restore the pose
+  if (activeTool.value === "none") activate("none");
+  if (doc.allParts().some((p) => p.explodeOffset)) {
+    undoStack.push(collapseCommand(doc));
+  }
+  emit("panel", "segmenting", "toggle-explode", { on: false });
+}
+
 function toggleExplode(): void {
   if (explodeMode.value) {
-    explodeMode.value = false;
-    // drop the drag handler if it was attached, then restore the pose
-    if (activeTool.value === "none") activate("none");
-    if (doc.allParts().some((p) => p.explodeOffset)) {
-      undoStack.push(collapseCommand(doc));
-    }
+    collapseExplode();
+    return;
   } else {
     explodeMode.value = true;
     // enter the idle state, where dragging adjusts the explosion

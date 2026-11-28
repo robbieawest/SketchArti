@@ -46,7 +46,10 @@ export class ExplodeTool {
     private readonly undo: UndoStack,
   ) {}
 
+  private attachedNow = false;
+
   attach(): void {
+    this.attachedNow = true;
     const layout = computeExplodeLayout(this.doc);
     this.baseOffsets = layout.offsets;
     this.center = layout.center;
@@ -64,6 +67,7 @@ export class ExplodeTool {
     dom.removeEventListener("pointerup", this.onPointerUp);
     dom.removeEventListener("pointercancel", this.onPointerUp);
     if (this.dragging) this.endDrag();
+    this.attachedNow = false;
     this.baseOffsets.clear();
   }
 
@@ -77,6 +81,8 @@ export class ExplodeTool {
   }
 
   private onPointerDown = (event: PointerEvent): void => {
+    // touch explodes by holding a part (`beginHeld`), not by this drag
+    if (event.pointerType !== "mouse") return;
     if (event.button !== 0 || this.viewport.cameraOwnsPointer) return;
     if (this.baseOffsets.size === 0) return;
     this.dragging = true;
@@ -139,6 +145,75 @@ export class ExplodeTool {
       return offset ? Math.hypot(offset.x, offset.y, offset.z) / length : 0;
     }
     return 0;
+  }
+
+  // --- touch: hold a part, pull the others away (Fig. 9) ---
+
+  /** Per-part outward direction of the touch spread (layout offsets
+   *  relative to the held part's, so the held part stays put). */
+  private heldOffsets?: Map<string, Vec3>;
+  private heldAmount = 0;
+
+  /**
+   * Start spreading the parts away from `partId`, which stays where it is
+   * (paper Fig. 9: hold a part, pull the others apart). Works on top of any
+   * existing spread. Returns false if there is nothing to spread.
+   */
+  beginHeld(partId: string): boolean {
+    if (this.dragging || this.heldOffsets) return false;
+    const layout = computeExplodeLayout(this.doc);
+    const held = layout.offsets.get(partId) ?? { x: 0, y: 0, z: 0 };
+    const relative = new Map<string, Vec3>();
+    for (const [id, base] of layout.offsets) {
+      relative.set(id, { x: base.x - held.x, y: base.y - held.y, z: base.z - held.z });
+    }
+    if (relative.size < 2) return false;
+    this.heldOffsets = relative;
+    this.baseOffsets = layout.offsets;
+    this.beginAdjust();
+    this.heldAmount = 0;
+    return true;
+  }
+
+  /** Spread by `amount` (≥ 0; 1 = the standard spread) beyond where this
+   *  touch started. */
+  updateHeld(amount: number): void {
+    const relative = this.heldOffsets;
+    if (!relative) return;
+    const delta = Math.min(Math.max(amount, 0), MAX_FACTOR);
+    this.heldAmount = delta;
+    for (const [strokeId, baseline] of this.baselineTransforms) {
+      const dir = relative.get(this.strokeParts.get(strokeId)!)!;
+      const t = cloneTransform(baseline);
+      t.position.x += dir.x * delta;
+      t.position.y += dir.y * delta;
+      t.position.z += dir.z * delta;
+      this.doc.setStrokeTransform(strokeId, t);
+    }
+    let any = false;
+    for (const [partId, dir] of relative) {
+      const before = this.baselineOffsets.get(partId) ?? { x: 0, y: 0, z: 0 };
+      const offset = {
+        x: before.x + dir.x * delta,
+        y: before.y + dir.y * delta,
+        z: before.z + dir.z * delta,
+      };
+      const zero = Math.hypot(offset.x, offset.y, offset.z) < 1e-9;
+      any ||= !zero;
+      this.doc.setPartExplodeOffset(partId, zero ? undefined : offset);
+    }
+    this.doc.setExploded(any);
+    this.viewport.invalidate();
+  }
+
+  /** End the touch spread: one undoable "Adjust explode". */
+  endHeld(): void {
+    if (!this.heldOffsets) return;
+    this.heldOffsets = undefined;
+    // endDrag compares factors; mark this one as changed if it moved
+    this.factor = this.startFactor + this.heldAmount;
+    this.endDrag();
+    if (!this.attachedNow) this.baseOffsets.clear();
   }
 
   private applyFactor(factor: number): void {

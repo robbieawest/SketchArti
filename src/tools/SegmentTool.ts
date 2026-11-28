@@ -58,8 +58,14 @@ export class SegmentTool {
     this.strokeRenderer.clearHighlights();
   }
 
+  /** Whether a finger/Pencil paints strokes into the part. Off in the touch
+   *  UI, which segments with the hold buttons (and uses a held part for
+   *  exploding). The mouse always paints. */
+  fingerPaint = true;
+
   private onPointerDown = (event: PointerEvent): void => {
     if (event.button !== 0 || this.viewport.cameraOwnsPointer) return;
+    if (event.pointerType !== "mouse" && !this.fingerPaint) return;
     if (!this.activePartId) return;
     this.painting = true;
     this.dragChanges.clear();
