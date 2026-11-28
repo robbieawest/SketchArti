@@ -12,7 +12,8 @@ import {
   createRibbonMaterial,
 } from "../engine/ribbon";
 import { HIGHLIGHT_COLORS, type StrokeRenderer } from "../engine/StrokeRenderer";
-import type { SketchPlaneWidget } from "../engine/SketchPlaneWidget";
+import type { HoldTarget, SketchPlaneWidget } from "../engine/SketchPlaneWidget";
+import { PlaneManipulator } from "./PlaneManipulator";
 import { collectPickables } from "../engine/picking";
 import {
   ANCHOR_TAP_TOLERANCE_PX,
@@ -40,7 +41,9 @@ export type FingerMode = "draw" | "manipulate";
  * Touch: in "draw" finger mode one finger draws and a second finger
  * cancels the stroke (the camera takes both). In "manipulate" mode fingers
  * never draw; a tap on a stroke or grid line anchors the sketch plane
- * widget, a tap on an anchor removes it. The pen always draws.
+ * widget, a tap on an anchor removes it, and holding a widget handle while
+ * dragging with more fingers moves the plane (`PlaneManipulator`). The pen
+ * always draws.
  */
 export type MirrorAxis = "off" | "x" | "y" | "z";
 
@@ -60,6 +63,8 @@ export class DrawTool {
   widget?: SketchPlaneWidget;
   /** An anchor was added (with what it landed on) or removed. */
   onAnchorTap?: (change: "add" | "remove", count: number, on?: AnchorHit["on"]) => void;
+  /** A hold-and-drag gesture moved the plane. */
+  onPlaneMoved?: (hold: HoldTarget["kind"], fingers: number) => void;
   /** The first Apple Pencil touch (the editor switches fingers to manipulate). */
   onPenSeen?: () => void;
 
@@ -68,6 +73,7 @@ export class DrawTool {
   private readonly touchesDown = new Set<number>();
   private tap?: { pointerId: number; x: number; y: number; time: number };
   private penSeen = false;
+  private manipulator?: PlaneManipulator;
   private points: number[] = [];
   private smoothingBuffer: THREE.Vector3[] = [];
   private previewMesh?: THREE.Mesh;
@@ -87,6 +93,14 @@ export class DrawTool {
     dom.addEventListener("pointermove", this.onPointerMove);
     dom.addEventListener("pointerup", this.onPointerUp);
     dom.addEventListener("pointercancel", this.onPointerCancel);
+    if (this.widget && !this.manipulator) {
+      const manipulator = new PlaneManipulator(this.viewport, this.surface, this.widget);
+      manipulator.enabled = () => this.fingerMode === "manipulate" && !!this.widget?.active;
+      manipulator.onTap = (event) => this.anchorTap(event);
+      manipulator.onMoved = (hold, fingers) => this.onPlaneMoved?.(hold, fingers);
+      this.manipulator = manipulator;
+    }
+    this.manipulator?.attach();
   }
 
   detach(): void {
@@ -95,6 +109,7 @@ export class DrawTool {
     dom.removeEventListener("pointermove", this.onPointerMove);
     dom.removeEventListener("pointerup", this.onPointerUp);
     dom.removeEventListener("pointercancel", this.onPointerCancel);
+    this.manipulator?.detach();
     this.drawing = false;
     this.touchesDown.clear();
     this.tap = undefined;

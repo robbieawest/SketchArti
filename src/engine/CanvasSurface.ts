@@ -124,10 +124,12 @@ export class CanvasSurface {
   }
 
   /** Put the plane's centre at `position`, turned by `quaternion` (scale
-   *  unchanged). Used by the touch widget's anchors. */
-  placeAt(position: Vec3, quaternion: Quat): void {
+   *  unchanged). Used by the touch widget: anchors place it (`byUser`
+   *  false), hold-and-drag gestures move it by hand (true). */
+  placeAt(position: Vec3, quaternion: Quat, byUser = false): void {
     this.mesh.position.set(position.x, position.y, position.z);
     this.mesh.quaternion.set(quaternion.x, quaternion.y, quaternion.z, quaternion.w);
+    if (byUser) this.onMovedByUser?.();
     this.viewport.invalidate();
   }
 

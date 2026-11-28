@@ -8,11 +8,29 @@ import type { CanvasSurface } from "./CanvasSurface";
 import type { Viewport } from "./Viewport";
 import type { AnchorHit } from "./anchorPicking";
 
+/** A widget handle a finger can hold (Fig. 6). */
+export type HoldTarget =
+  | { kind: "axis"; axis: 0 | 1 }
+  | { kind: "bezel" }
+  | { kind: "center" };
+
 /** Half the plane face's side (CanvasSurface builds a 5×5 plane). */
 const FACE_HALF = 2.5;
 const BEZEL_HALF = 3;
-const AXIS_HALF = 3.5;
+/** Axes run past the bezel, so they can be held outside the plane (Fig. 6a). */
+const AXIS_HALF = 4.5;
 const ANCHOR_COLOR = 0xe0322b;
+const HELD_COLOR = 0xe0322b;
+const AXIS_COLOR = 0x5d6672;
+const BEZEL_COLOR = 0x8d97a5;
+const CENTER_COLOR = 0x3a3f47;
+
+/** Touch tolerances (CSS px) for holding a handle. */
+const CENTER_TOLERANCE_PX = 26;
+const AXIS_TOLERANCE_PX = 18;
+/** The bezel band, widened a little inward and outward (plane units). */
+const BEZEL_HOLD_MIN = FACE_HALF - 0.08;
+const BEZEL_HOLD_MAX = BEZEL_HALF + 0.12;
 
 /**
  * The touch-mode sketch plane widget (Lee, Kim & Bae 2022, Figs. 4–5): the
@@ -25,6 +43,9 @@ const ANCHOR_COLOR = 0xe0322b;
  */
 export class SketchPlaneWidget {
   private readonly handles = new THREE.Group();
+  private readonly bezel: THREE.Mesh;
+  private readonly axisLines: [THREE.Line, THREE.Line];
+  private readonly center: THREE.Points;
   private readonly anchorPoints: THREE.Points;
   private anchors: AnchorHit[] = [];
   private enabled = false;
@@ -55,7 +76,7 @@ export class SketchPlaneWidget {
     const bezel = new THREE.Mesh(
       new THREE.ShapeGeometry(shape),
       new THREE.MeshBasicMaterial({
-        color: 0x8d97a5,
+        color: BEZEL_COLOR,
         transparent: true,
         opacity: 0.18,
         depthWrite: false,
@@ -65,29 +86,33 @@ export class SketchPlaneWidget {
     bezel.name = "bezel";
 
     // axes: the plane's local X and Y through its centre
-    const axes = new THREE.LineSegments(
-      new THREE.BufferGeometry().setAttribute(
-        "position",
-        new THREE.Float32BufferAttribute(
-          [-AXIS_HALF, 0, 0, AXIS_HALF, 0, 0, 0, -AXIS_HALF, 0, 0, AXIS_HALF, 0],
-          3,
+    const axisLine = (from: number[], to: number[]): THREE.Line =>
+      new THREE.Line(
+        new THREE.BufferGeometry().setAttribute(
+          "position",
+          new THREE.Float32BufferAttribute([...from, ...to], 3),
         ),
-      ),
-      new THREE.LineBasicMaterial({ color: 0x5d6672, transparent: true, opacity: 0.75 }),
-    );
-    axes.name = "axes";
+        new THREE.LineBasicMaterial({ color: AXIS_COLOR, transparent: true, opacity: 0.75 }),
+      );
+    const axes: [THREE.Line, THREE.Line] = [
+      axisLine([-AXIS_HALF, 0, 0], [AXIS_HALF, 0, 0]),
+      axisLine([0, -AXIS_HALF, 0], [0, AXIS_HALF, 0]),
+    ];
 
     const center = new THREE.Points(
       new THREE.BufferGeometry().setAttribute(
         "position",
         new THREE.Float32BufferAttribute([0, 0, 0], 3),
       ),
-      dotMaterial(dot, 0x3a3f47, 11),
+      dotMaterial(dot, CENTER_COLOR, 11),
     );
     center.name = "center";
     center.renderOrder = 10;
 
-    this.handles.add(bezel, axes, center);
+    this.bezel = bezel;
+    this.axisLines = axes;
+    this.center = center;
+    this.handles.add(bezel, ...axes, center);
     this.handles.visible = false;
     surface.mesh.add(this.handles);
 
@@ -121,6 +146,73 @@ export class SketchPlaneWidget {
     const show = this.enabled && this.surface.mesh.visible;
     this.handles.visible = show;
     this.anchorPoints.visible = show && this.anchors.length > 0;
+    this.viewport.invalidate();
+  }
+
+  /** True while the widget's handles are on screen (touch UI, Draw tool,
+   *  plane shown). */
+  get active(): boolean {
+    return this.handles.visible;
+  }
+
+  /**
+   * The handle under a touch at `screen` (CSS px in a canvas of `size`):
+   * the centre first, then the nearer axis, then the bezel band.
+   */
+  handleAt(screen: THREE.Vector2, size: THREE.Vector2): HoldTarget | undefined {
+    if (!this.active) return undefined;
+    const camera = this.viewport.camera;
+    const mesh = this.surface.mesh;
+    mesh.updateMatrixWorld();
+    const toPx = (local: THREE.Vector3): THREE.Vector2 | undefined => {
+      const v = mesh.localToWorld(local.clone()).project(camera);
+      if (v.z < -1 || v.z > 1) return undefined;
+      return new THREE.Vector2(((v.x + 1) / 2) * size.x, ((1 - v.y) / 2) * size.y);
+    };
+
+    const c = toPx(new THREE.Vector3());
+    if (c && c.distanceTo(screen) <= CENTER_TOLERANCE_PX) return { kind: "center" };
+
+    let best: { axis: 0 | 1; distance: number } | undefined;
+    for (const axis of [0, 1] as const) {
+      const dir = new THREE.Vector3(axis === 0 ? AXIS_HALF : 0, axis === 1 ? AXIS_HALF : 0, 0);
+      const a = toPx(dir.clone().negate());
+      const b = toPx(dir);
+      if (!a || !b) continue;
+      const distance = distanceToSegment(screen, a, b);
+      if (distance <= AXIS_TOLERANCE_PX && (!best || distance < best.distance)) {
+        best = { axis, distance };
+      }
+    }
+    if (best) return { kind: "axis", axis: best.axis };
+
+    const ndc = new THREE.Vector2((screen.x / size.x) * 2 - 1, -(screen.y / size.y) * 2 + 1);
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, camera);
+    const normal = new THREE.Vector3(0, 0, 1).transformDirection(mesh.matrixWorld);
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+      normal,
+      mesh.getWorldPosition(new THREE.Vector3()),
+    );
+    const hit = raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+    if (hit) {
+      const local = mesh.worldToLocal(hit);
+      const ring = Math.max(Math.abs(local.x), Math.abs(local.y));
+      if (ring >= BEZEL_HOLD_MIN && ring <= BEZEL_HOLD_MAX) return { kind: "bezel" };
+    }
+    return undefined;
+  }
+
+  /** Show which handle is held (red), or none. */
+  setHeld(hold: HoldTarget | null): void {
+    const color = (material: THREE.Material, on: boolean, base: number) =>
+      (material as THREE.LineBasicMaterial).color.setHex(on ? HELD_COLOR : base);
+    color(this.bezel.material as THREE.Material, hold?.kind === "bezel", BEZEL_COLOR);
+    (this.bezel.material as THREE.MeshBasicMaterial).opacity = hold?.kind === "bezel" ? 0.35 : 0.18;
+    this.axisLines.forEach((line, i) =>
+      color(line.material as THREE.Material, hold?.kind === "axis" && hold.axis === i, AXIS_COLOR),
+    );
+    color(this.center.material as THREE.Material, hold?.kind === "center", CENTER_COLOR);
     this.viewport.invalidate();
   }
 
@@ -229,4 +321,11 @@ function makeDotTexture(): THREE.Texture | null {
   ctx.strokeStyle = "rgba(255,255,255,0.55)";
   ctx.stroke();
   return new THREE.CanvasTexture(canvas);
+}
+
+function distanceToSegment(p: THREE.Vector2, a: THREE.Vector2, b: THREE.Vector2): number {
+  const ab = b.clone().sub(a);
+  const lengthSq = ab.lengthSq();
+  const t = lengthSq === 0 ? 0 : THREE.MathUtils.clamp(p.clone().sub(a).dot(ab) / lengthSq, 0, 1);
+  return p.distanceTo(a.clone().addScaledVector(ab, t));
 }

@@ -1,0 +1,336 @@
+import * as THREE from "three";
+import { DofDrag } from "./dofDrag";
+import type { HoldTarget } from "../engine/SketchPlaneWidget";
+
+export type { HoldTarget };
+
+/**
+ * Sketch plane manipulation gestures (Lee, Kim & Bae 2022, Fig. 6): one
+ * finger holds a widget handle, one or two more drag. See TOUCH_MODE.md.
+ *
+ * | hold   | 1 finger                    | 2 fingers                        |
+ * |--------|-----------------------------|----------------------------------|
+ * | axis   | rotate about the axis       | slide along the axis             |
+ * | bezel  | slide within the plane      | slide + spin within the plane    |
+ * | centre | orbit about the centre      | orbit + spin about the view axis |
+ *
+ * Each gesture starts from the plane's pose and the dragging fingers'
+ * positions, and maps later finger positions to a new pose. Direct where
+ * possible: the touched point stays under the finger.
+ */
+
+export interface PlanePose {
+  position: THREE.Vector3;
+  quaternion: THREE.Quaternion;
+}
+
+export interface PlaneGesture {
+  /** The pose for the fingers now (same count and order as at the start). */
+  update(fingersPx: THREE.Vector2[]): PlanePose;
+}
+
+export interface GestureView {
+  camera: THREE.Camera;
+  /** Canvas size in CSS pixels. */
+  size: THREE.Vector2;
+}
+
+/** Rotation drag: how far the touched point may swing per update (rad). */
+const ROTATE_SEARCH = 0.5;
+const ROTATE_STEP = 0.005;
+/** Below this distance from the axis the touched point is too close to
+ *  steer by; a point this far out along the other axis is used instead. */
+const MIN_LEVER = 0.4;
+const FALLBACK_LEVER = 1.5;
+
+export function startPlaneGesture(
+  hold: HoldTarget,
+  fingersPx: THREE.Vector2[],
+  start: PlanePose,
+  view: GestureView,
+): PlaneGesture {
+  const two = fingersPx.length >= 2;
+  const pose = {
+    position: start.position.clone(),
+    quaternion: start.quaternion.clone(),
+  };
+  switch (hold.kind) {
+    case "axis":
+      return two
+        ? new AxisSlide(hold.axis, fingersPx, pose, view)
+        : new AxisRotate(hold.axis, fingersPx[0], pose, view);
+    case "bezel":
+      return two
+        ? new BezelSlideSpin(fingersPx, pose, view)
+        : new BezelSlide(fingersPx[0], pose, view);
+    case "center":
+      return new CenterOrbit(fingersPx, pose, view);
+  }
+}
+
+/** World direction of the plane's local X (axis 0) or Y (axis 1). */
+export function axisDirection(quaternion: THREE.Quaternion, axis: 0 | 1): THREE.Vector3 {
+  return new THREE.Vector3(axis === 0 ? 1 : 0, axis === 1 ? 1 : 0, 0).applyQuaternion(quaternion);
+}
+
+export function planeNormal(quaternion: THREE.Quaternion): THREE.Vector3 {
+  return new THREE.Vector3(0, 0, 1).applyQuaternion(quaternion);
+}
+
+export function rayAt(px: THREE.Vector2, view: GestureView): THREE.Ray {
+  const ndc = new THREE.Vector2(
+    (px.x / view.size.x) * 2 - 1,
+    -(px.y / view.size.y) * 2 + 1,
+  );
+  const raycaster = new THREE.Raycaster();
+  raycaster.setFromCamera(ndc, view.camera);
+  return raycaster.ray;
+}
+
+function toPx(p: THREE.Vector3, view: GestureView): { px: THREE.Vector2; depth: number } {
+  const v = p.clone().project(view.camera);
+  return {
+    px: new THREE.Vector2(((v.x + 1) / 2) * view.size.x, ((1 - v.y) / 2) * view.size.y),
+    depth: v.z,
+  };
+}
+
+function midpoint(fingers: THREE.Vector2[]): THREE.Vector2 {
+  return fingers[0].clone().add(fingers[1]).multiplyScalar(0.5);
+}
+
+/** Counterclockwise screen angle of the line from finger 0 to finger 1. */
+function pairAngle(fingers: THREE.Vector2[]): number {
+  return Math.atan2(-(fingers[1].y - fingers[0].y), fingers[1].x - fingers[0].x);
+}
+
+function wrapAngle(a: number): number {
+  while (a > Math.PI) a -= 2 * Math.PI;
+  while (a < -Math.PI) a += 2 * Math.PI;
+  return a;
+}
+
+function hitPlane(px: THREE.Vector2, plane: THREE.Plane, view: GestureView): THREE.Vector3 | undefined {
+  return rayAt(px, view).intersectPlane(plane, new THREE.Vector3()) ?? undefined;
+}
+
+function planeOf(pose: PlanePose): THREE.Plane {
+  return new THREE.Plane().setFromNormalAndCoplanarPoint(planeNormal(pose.quaternion), pose.position);
+}
+
+/** Hold axis + 1 finger: the plane turns about the held axis so the point
+ *  first touched stays under the finger. Searched near the last angle, so
+ *  it can't jump to the mirror solution when the turn is seen edge-on. */
+class AxisRotate implements PlaneGesture {
+  private readonly axis: THREE.Vector3;
+  private readonly foot: THREE.Vector3;
+  private readonly u: THREE.Vector3;
+  private readonly v: THREE.Vector3;
+  private readonly lever: number;
+  private angle = 0;
+
+  constructor(
+    axisIndex: 0 | 1,
+    fingerPx: THREE.Vector2,
+    private readonly start: PlanePose,
+    private readonly view: GestureView,
+  ) {
+    this.axis = axisDirection(start.quaternion, axisIndex);
+    const center = start.position;
+    const touched = hitPlane(fingerPx, planeOf(start), view) ?? center.clone();
+    const along = touched.clone().sub(center).dot(this.axis);
+    this.foot = center.clone().addScaledVector(this.axis, along);
+    const offset = touched.clone().sub(this.foot);
+    if (offset.length() >= MIN_LEVER) {
+      this.lever = offset.length();
+      this.u = offset.normalize();
+    } else {
+      const other = axisDirection(start.quaternion, axisIndex === 0 ? 1 : 0);
+      if (offset.dot(other) < 0) other.negate();
+      this.lever = FALLBACK_LEVER;
+      this.u = other;
+    }
+    this.v = new THREE.Vector3().crossVectors(this.axis, this.u);
+  }
+
+  private pointAt(angle: number): THREE.Vector3 {
+    return this.foot
+      .clone()
+      .addScaledVector(this.u, this.lever * Math.cos(angle))
+      .addScaledVector(this.v, this.lever * Math.sin(angle));
+  }
+
+  update(fingersPx: THREE.Vector2[]): PlanePose {
+    const finger = fingersPx[0];
+    let best = { angle: this.angle, distance: Infinity, depth: Infinity };
+    for (let a = this.angle - ROTATE_SEARCH; a <= this.angle + ROTATE_SEARCH; a += ROTATE_STEP) {
+      const { px, depth } = toPx(this.pointAt(a), this.view);
+      const distance = px.distanceTo(finger);
+      // near-ties (seen edge-on): the side swinging toward the viewer
+      if (distance < best.distance - 0.5 || (distance < best.distance + 0.5 && depth < best.depth)) {
+        best = { angle: a, distance, depth };
+      }
+    }
+    this.angle = best.angle;
+    const turn = new THREE.Quaternion().setFromAxisAngle(this.axis, this.angle);
+    return {
+      position: this.start.position.clone(),
+      quaternion: turn.multiply(this.start.quaternion),
+    };
+  }
+}
+
+/** Hold axis + 2 fingers: slide along the axis, keeping the axis point
+ *  under the fingers' midpoint (the joint tool's slide, `DofDrag`). */
+class AxisSlide implements PlaneGesture {
+  private readonly axis: THREE.Vector3;
+  private readonly drag: DofDrag;
+
+  constructor(
+    axisIndex: 0 | 1,
+    fingersPx: THREE.Vector2[],
+    private readonly start: PlanePose,
+    private readonly view: GestureView,
+  ) {
+    this.axis = axisDirection(start.quaternion, axisIndex);
+    this.drag = new DofDrag("translate", start.position.clone(), this.axis.clone(), view.camera, view.size);
+    const mid = midpoint(fingersPx);
+    this.drag.begin(rayAt(mid, view), mid);
+  }
+
+  update(fingersPx: THREE.Vector2[]): PlanePose {
+    const mid = midpoint(fingersPx);
+    const t = this.drag.update(rayAt(mid, this.view), mid);
+    return {
+      position: this.start.position.clone().addScaledVector(this.axis, t),
+      quaternion: this.start.quaternion.clone(),
+    };
+  }
+}
+
+/** Hold bezel + 1 finger: slide within the plane; the touched point stays
+ *  under the finger. */
+class BezelSlide implements PlaneGesture {
+  private readonly plane: THREE.Plane;
+  private readonly from?: THREE.Vector3;
+
+  constructor(
+    fingerPx: THREE.Vector2,
+    private readonly start: PlanePose,
+    private readonly view: GestureView,
+  ) {
+    this.plane = planeOf(start);
+    this.from = hitPlane(fingerPx, this.plane, view);
+  }
+
+  update(fingersPx: THREE.Vector2[]): PlanePose {
+    const to = this.from && hitPlane(fingersPx[0], this.plane, this.view);
+    const position = this.start.position.clone();
+    if (this.from && to) position.add(to.sub(this.from));
+    return { position, quaternion: this.start.quaternion.clone() };
+  }
+}
+
+/** Hold bezel + 2 fingers: slide with the fingers' midpoint and spin about
+ *  the normal as the fingers turn, both measured on the plane. */
+class BezelSlideSpin implements PlaneGesture {
+  private readonly plane: THREE.Plane;
+  private readonly normal: THREE.Vector3;
+  private readonly from?: { mid: THREE.Vector3; dir: THREE.Vector3 };
+
+  constructor(
+    fingersPx: THREE.Vector2[],
+    private readonly start: PlanePose,
+    private readonly view: GestureView,
+  ) {
+    this.plane = planeOf(start);
+    this.normal = planeNormal(start.quaternion);
+    this.from = this.measure(fingersPx);
+  }
+
+  private measure(fingersPx: THREE.Vector2[]): { mid: THREE.Vector3; dir: THREE.Vector3 } | undefined {
+    const a = hitPlane(fingersPx[0], this.plane, this.view);
+    const b = hitPlane(fingersPx[1], this.plane, this.view);
+    if (!a || !b) return undefined;
+    return { mid: a.clone().add(b).multiplyScalar(0.5), dir: b.sub(a) };
+  }
+
+  update(fingersPx: THREE.Vector2[]): PlanePose {
+    const now = this.from && this.measure(fingersPx);
+    if (!this.from || !now) {
+      return { position: this.start.position.clone(), quaternion: this.start.quaternion.clone() };
+    }
+    const cross = new THREE.Vector3().crossVectors(this.from.dir, now.dir);
+    const angle = Math.atan2(cross.dot(this.normal), this.from.dir.dot(now.dir));
+    const spin = new THREE.Quaternion().setFromAxisAngle(this.normal, angle);
+    // turn about the fingers' midpoint, then follow it
+    const position = this.start.position.clone().sub(this.from.mid).applyQuaternion(spin).add(now.mid);
+    return { position, quaternion: spin.multiply(this.start.quaternion) };
+  }
+}
+
+/** Hold centre + 1 finger: trackball orbit about the centre. + 2 fingers:
+ *  the midpoint orbits and the fingers' turn spins about the view axis. */
+class CenterOrbit implements PlaneGesture {
+  private readonly centerPx: THREE.Vector2;
+  private readonly radiusPx: number;
+  private prevBall: THREE.Vector3;
+  private prevPair?: number;
+  private readonly rotation = new THREE.Quaternion();
+  private readonly cameraQuaternion: THREE.Quaternion;
+
+  constructor(
+    fingersPx: THREE.Vector2[],
+    private readonly start: PlanePose,
+    view: GestureView,
+  ) {
+    this.cameraQuaternion = view.camera.getWorldQuaternion(new THREE.Quaternion());
+    this.centerPx = toPx(start.position, view).px;
+    // trackball about the size of the plane on screen
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.cameraQuaternion);
+    const edge = toPx(start.position.clone().addScaledVector(right, 2.5), view).px;
+    this.radiusPx = Math.max(80, edge.distanceTo(this.centerPx));
+    this.prevBall = this.ball(this.anchorPx(fingersPx));
+    if (fingersPx.length >= 2) this.prevPair = pairAngle(fingersPx);
+  }
+
+  private anchorPx(fingersPx: THREE.Vector2[]): THREE.Vector2 {
+    return fingersPx.length >= 2 ? midpoint(fingersPx) : fingersPx[0];
+  }
+
+  /** Point on the virtual trackball (camera space) under `px`; a hyperbolic
+   *  sheet outside the ball keeps it smooth there. */
+  private ball(px: THREE.Vector2): THREE.Vector3 {
+    const x = (px.x - this.centerPx.x) / this.radiusPx;
+    const y = -(px.y - this.centerPx.y) / this.radiusPx;
+    const d2 = x * x + y * y;
+    const z = d2 <= 0.5 ? Math.sqrt(1 - d2) : 0.5 / Math.sqrt(d2);
+    return new THREE.Vector3(x, y, z).normalize();
+  }
+
+  update(fingersPx: THREE.Vector2[]): PlanePose {
+    const ball = this.ball(this.anchorPx(fingersPx));
+    const orbit = new THREE.Quaternion().setFromUnitVectors(this.prevBall, ball);
+    this.prevBall = ball;
+    let step = orbit;
+    if (this.prevPair !== undefined && fingersPx.length >= 2) {
+      const pair = pairAngle(fingersPx);
+      const spin = new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 0, 1),
+        wrapAngle(pair - this.prevPair),
+      );
+      this.prevPair = pair;
+      step = spin.multiply(orbit);
+    }
+    // camera space → world
+    const world = this.cameraQuaternion
+      .clone()
+      .multiply(step)
+      .multiply(this.cameraQuaternion.clone().invert());
+    this.rotation.premultiply(world);
+    return {
+      position: this.start.position.clone(),
+      quaternion: this.rotation.clone().multiply(this.start.quaternion),
+    };
+  }
+}

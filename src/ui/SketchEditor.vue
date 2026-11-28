@@ -44,7 +44,7 @@
                 aria-label="Manipulate"
                 :aria-checked="fingerMode === 'manipulate'"
                 :class="{ active: fingerMode === 'manipulate' }"
-                title="Manipulate — tap strokes or grid lines to anchor the plane; drag to orbit; two fingers pan and zoom"
+                title="Manipulate — tap strokes or grid lines to anchor the plane; hold an axis, the border or the centre and drag with another finger to move it; drag elsewhere to orbit"
                 @click="setFingerMode('manipulate')"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -452,7 +452,7 @@ const hint = computed(() => {
       if (!touchUi.value) return "";
       return fingerMode.value === "draw"
         ? "One finger draws · two fingers pan and zoom · switch to Manipulate to anchor the plane or orbit"
-        : "Tap strokes or grid lines to anchor the plane (up to 3; tap an anchor to remove it) · drag to orbit · two fingers pan and zoom";
+        : "Tap strokes or grid lines to anchor the plane · hold an axis, the border or the centre and drag with 1–2 more fingers to move it · drag elsewhere to orbit";
     case "segment":
       return activePart.value ? `Painting: ${activePart.value.name}` : "No active part";
     case "none":
@@ -481,6 +481,9 @@ onMounted(() => {
       count,
       ...(on && { on }),
     });
+  };
+  drawTool.onPlaneMoved = (hold, fingers) => {
+    emit("panel", "sketching", "plane-move", { hold, fingers });
   };
   drawTool.onPenSeen = () => {
     touchUi.value = true;
