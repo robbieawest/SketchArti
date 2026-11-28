@@ -95,6 +95,29 @@ export function removeStrokeCommand(doc: SketchDocument, id: string): Command {
   };
 }
 
+/**
+ * Move a stroke into `partId` (undefined = no part), keeping it consistent
+ * with the exploded view: a part's strokes sit at their rest place plus the
+ * part's explode offset, so the stroke shifts by the difference between the
+ * old and new part's offsets. Without this, a stroke that changed part while
+ * exploded would land in the wrong place on collapse.
+ */
+export function moveStrokeToPart(
+  doc: SketchDocument,
+  strokeId: string,
+  partId: string | undefined,
+): void {
+  const stroke = doc.getStroke(strokeId);
+  if (!stroke || stroke.partId === partId) return;
+  const from = stroke.partId ? doc.getPart(stroke.partId)?.explodeOffset : undefined;
+  const to = partId ? doc.getPart(partId)?.explodeOffset : undefined;
+  doc.setStrokePart(strokeId, partId);
+  const dx = (to?.x ?? 0) - (from?.x ?? 0);
+  const dy = (to?.y ?? 0) - (from?.y ?? 0);
+  const dz = (to?.z ?? 0) - (from?.z ?? 0);
+  if (dx !== 0 || dy !== 0 || dz !== 0) shiftStroke(doc, strokeId, { x: dx, y: dy, z: dz }, 1);
+}
+
 /** Assign/unassign a batch of strokes to a part in one undo step (one
  *  segmentation-pen drag). `before` records each stroke's prior part. */
 export function setStrokesPartCommand(
@@ -105,9 +128,9 @@ export function setStrokesPartCommand(
   return {
     label,
     execute: () =>
-      changes.forEach((c) => doc.setStrokePart(c.strokeId, c.after)),
+      changes.forEach((c) => moveStrokeToPart(doc, c.strokeId, c.after)),
     undo: () =>
-      changes.forEach((c) => doc.setStrokePart(c.strokeId, c.before)),
+      changes.forEach((c) => moveStrokeToPart(doc, c.strokeId, c.before)),
   };
 }
 

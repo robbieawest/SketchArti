@@ -29,8 +29,8 @@
       </table>
       <p>
         Pressing a tool's key (or clicking its button) again turns it off.
-        <em>Explode</em> in the Parts panel spreads the parts apart so they
-        are easier to work on. <em>Guide</em> (top right) shows a faint
+        <em>Explode</em> (in the Segment tool's top bar) spreads the parts
+        apart so they are easier to work on; <em>Collapse</em> puts them back. <em>Guide</em> (top right) shows a faint
         outline of the reference model to help with proportions.
       </p>
   </PopupFrame>

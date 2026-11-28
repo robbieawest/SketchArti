@@ -148,6 +148,9 @@ export class DrawTool {
     ) {
       return;
     }
+    // while exploded, a stroke must go into a part: a loose one has no
+    // explode offset to undo, so it would stay put on collapse
+    if (this.doc.exploded && !this.targetPartId) return;
     this.drawing = true;
     this.drawingPointerId = event.pointerId;
     this.points = [];

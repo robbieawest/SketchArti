@@ -132,7 +132,7 @@
               <li>Click <strong>New part</strong> in the Parts panel. The new part is selected, so strokes you draw now are added to it automatically (they preview purple).</li>
               <li>To sort strokes you've already drawn, press <strong>G</strong> and drag through them to put them into the active part. Switch the pen to <em>remove</em> to take strokes back out.</li>
               <li>Click a part in the panel to select it again and keep adding to it.</li>
-              <li>Click <strong>Explode</strong> in the Parts panel, then drag away from the model (with no tool active) to spread the parts apart, so they're easier to see and work on. Turn it off to put them back.</li>
+              <li>In the Segment tool, click <strong>Explode</strong> (top bar), then drag away from the model to spread the parts apart, so they're easier to see and work on. <strong>Collapse</strong> puts them back. While exploded, pick a part before drawing: new strokes go into it.</li>
             </ol>
             <div class="tips">
               <strong>Tips</strong>

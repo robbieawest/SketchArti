@@ -8,12 +8,14 @@ import {
   createRibbonMaterial,
 } from "./ribbon";
 
-export type HighlightKind = "stroke" | "part" | "jointChild";
+export type HighlightKind = "stroke" | "part" | "jointChild" | "erase" | "unmark";
 
 export const HIGHLIGHT_COLORS: Record<HighlightKind, THREE.Color> = {
   stroke: new THREE.Color(1, 0.62, 0), // orange
   part: new THREE.Color(0.62, 0.35, 1), // purple (also a joint's parent part)
   jointChild: new THREE.Color(1, 0.85, 0.1), // yellow (a joint's child part)
+  erase: new THREE.Color(0.9, 0.16, 0.14), // red (marked to erase, touch hold)
+  unmark: new THREE.Color(0.55, 0.55, 0.55), // grey (marked to leave its part)
 };
 
 /** Display colours for parts, by position in the document's part list.
@@ -44,6 +46,7 @@ export function partColor(index: number): string {
  */
 export class StrokeRenderer {
   private groups = new Map<string, THREE.Group>();
+  private readonly highlights = new Map<string, HighlightKind>();
   private readonly unsubscribe: () => void;
   /** Whole-sketch visibility toggle (the "Hide Sketch" button); applies to
    *  existing groups and any created while hidden. */
@@ -80,6 +83,8 @@ export class StrokeRenderer {
     const tint = HIGHLIGHT_COLORS[kind];
     const group = this.groups.get(strokeId);
     if (!group) return;
+    if (on) this.highlights.set(strokeId, kind);
+    else this.highlights.delete(strokeId);
     group.traverse((object) => {
       if (!(object instanceof THREE.Mesh)) return;
       const material = object.material as THREE.Material;
@@ -95,6 +100,11 @@ export class StrokeRenderer {
       }
     });
     this.viewport.invalidate();
+  }
+
+  /** The stroke's current highlight, if any (to restore it later). */
+  highlightOf(strokeId: string): HighlightKind | undefined {
+    return this.highlights.get(strokeId);
   }
 
   clearHighlights(): void {
@@ -205,6 +215,7 @@ export class StrokeRenderer {
     const group = this.groups.get(strokeId);
     if (!group) return;
     this.groups.delete(strokeId);
+    this.highlights.delete(strokeId);
     this.viewport.scene.remove(group);
     group.traverse((object) => {
       if (object instanceof THREE.Mesh) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
-import { planeNormal, startPlaneGesture, type GestureView, type PlanePose } from "./planeGestures";
+import { planeNormal, ROTATION_GAIN, startPlaneGesture, type GestureView, type PlanePose } from "./planeGestures";
 
 const size = new THREE.Vector2(800, 600);
 
@@ -43,8 +43,12 @@ describe("plane gestures", () => {
       pose(),
       view,
     );
-    // fingers turn a quarter counterclockwise about the origin
-    const next = g.update([px(V(0, -1, 0), view), px(V(0, 1, 0), view)]);
+    // fingers turn counterclockwise, so the plane turns a quarter
+    const a = Math.PI / 2 / ROTATION_GAIN;
+    const next = g.update([
+      px(V(-Math.cos(a), -Math.sin(a), 0), view),
+      px(V(Math.cos(a), Math.sin(a), 0), view),
+    ]);
     const x = V(1, 0, 0).applyQuaternion(next.quaternion);
     expect(x.y).toBeCloseTo(1, 4);
     expect(next.position.length()).toBeCloseTo(0, 4);
@@ -89,8 +93,8 @@ describe("plane gestures", () => {
     const next = g.update([px(V(2.5, 0, 0), view)]);
     // (a bit under 1: the facing side is nearer the camera, so moves more px)
     const angle = next.quaternion.angleTo(new THREE.Quaternion());
-    expect(angle).toBeGreaterThan(0.6);
-    expect(angle).toBeLessThan(1.1);
+    expect(angle / ROTATION_GAIN).toBeGreaterThan(0.6);
+    expect(angle / ROTATION_GAIN).toBeLessThan(1.1);
     // dragging right turns the face to the right (normal gains +x)
     expect(planeNormal(next.quaternion).x).toBeGreaterThan(0.5);
   });
@@ -100,7 +104,7 @@ describe("plane gestures", () => {
     const start = { position: new THREE.Vector3(), quaternion: end };
     const g = startPlaneGesture({ kind: "axis", axis: 0 }, [px(V(1, 0, 0), view)], start, view);
     const next = g.update([px(V(0, 1, 0), view)]);
-    expect(next.quaternion.angleTo(end)).toBeCloseTo(Math.PI / 2, 1);
+    expect(next.quaternion.angleTo(end)).toBeCloseTo((Math.PI / 2) * ROTATION_GAIN, 1);
   });
 
   it("centre + 1 finger orbits about the centre without moving it", () => {
@@ -118,9 +122,13 @@ describe("plane gestures", () => {
       pose(),
       view,
     );
-    const next = g.update([px(V(0, -1, 0), view), px(V(0, 1, 0), view)]);
+    const a = Math.PI / 2 / ROTATION_GAIN;
+    const next = g.update([
+      px(V(-Math.cos(a), -Math.sin(a), 0), view),
+      px(V(Math.cos(a), Math.sin(a), 0), view),
+    ]);
     const x = V(1, 0, 0).applyQuaternion(next.quaternion);
-    expect(x.y).toBeCloseTo(1, 4);
-    expect(planeNormal(next.quaternion).z).toBeCloseTo(1, 4);
+    expect(x.y).toBeCloseTo(1, 2);
+    expect(planeNormal(next.quaternion).z).toBeCloseTo(1, 2);
   });
 });

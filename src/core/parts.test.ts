@@ -4,6 +4,7 @@ import {
   UndoStack,
   collapseCommand,
   explodeStateCommand,
+  setStrokesPartCommand,
   type PartOffsetChange,
   type StrokeTransformChange,
 } from "./undo";
@@ -155,6 +156,29 @@ describe("explode / collapse", () => {
     expect(doc.getStroke(a.id)!.transform.position.x).toBeCloseTo(-2);
     expect(doc.getStroke(b.id)!.transform.position.x).toBeCloseTo(2);
     expect(doc.getPart("p1")!.explodeOffset).toBeUndefined();
+  });
+
+  it("segmenting while exploded keeps strokes consistent with their part", () => {
+    const { doc } = docWithTwoParts();
+    const undo = new UndoStack();
+    undo.push(explodeTo(doc, computeExplodeLayout(doc).offsets, 1));
+    const offset = doc.getPart("p1")!.explodeOffset!;
+
+    // a loose stroke at its rest place joins part 1: it moves out with it
+    const loose = makeStroke(-1);
+    doc.addStroke(loose);
+    undo.push(setStrokesPartCommand(doc, [{ strokeId: loose.id, after: "p1" }]));
+    expect(doc.getStroke(loose.id)!.transform.position.x).toBeCloseTo(-1 + offset.x);
+
+    // and collapses back to where it started
+    undo.push(collapseCommand(doc));
+    expect(doc.getStroke(loose.id)!.transform.position.x).toBeCloseTo(-1);
+
+    // undoing the collapse and the segmenting restores it exactly
+    undo.undo();
+    undo.undo();
+    expect(doc.getStroke(loose.id)!.transform.position.x).toBeCloseTo(-1);
+    expect(doc.getStroke(loose.id)!.partId).toBeUndefined();
   });
 
   it("collapse brings along strokes segmented while exploded", () => {

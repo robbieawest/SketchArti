@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { SketchDocument } from "../core/SketchDocument";
 import type { StrokeRenderer } from "./StrokeRenderer";
 import type { Viewport } from "./Viewport";
+import { pickStrokeAnchor } from "./anchorPicking";
 
 // Ribbon meshes are zero-width on the CPU (the shader gives them width), so
 // triangle raycasting can never hit them. Strokes are picked the way
@@ -132,4 +133,39 @@ export function pickStrokeAtCursor(
   // ribbon meshes in these groups are zero-width, so only fills can hit
   const hit = raycaster.intersectObjects(fillGroups, true)[0];
   return hit ? strokeRenderer.strokeIdFor(hit.object) : undefined;
+}
+
+/** Screen-space pick tolerances (CSS px) for erasing and marking strokes:
+ *  tight for the mouse, a fingertip's worth for touch and pen. */
+export const MARK_TOLERANCE_PX = { mouse: 6, touch: 12, pen: 8 } as const;
+
+export function markTolerance(pointerType: string): number {
+  return pointerType === "touch"
+    ? MARK_TOLERANCE_PX.touch
+    : pointerType === "pen"
+      ? MARK_TOLERANCE_PX.pen
+      : MARK_TOLERANCE_PX.mouse;
+}
+
+/**
+ * The stroke whose centreline passes within `tolerancePx` of a point on
+ * screen (CSS px from the canvas's top-left), nearest first. Unlike the
+ * world-space `pickStroke`, the reach doesn't grow as the camera zooms in.
+ */
+export function pickStrokeOnScreen(
+  screen: THREE.Vector2,
+  viewport: Viewport,
+  doc: SketchDocument,
+  strokeRenderer: StrokeRenderer,
+  tolerancePx: number,
+): string | undefined {
+  const rect = viewport.renderer.domElement.getBoundingClientRect();
+  viewport.camera.updateMatrixWorld();
+  return pickStrokeAnchor(
+    screen,
+    new THREE.Vector2(rect.width, rect.height),
+    viewport.camera,
+    collectPickables(viewport, doc, strokeRenderer),
+    tolerancePx,
+  )?.strokeId;
 }

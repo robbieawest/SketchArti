@@ -32,18 +32,6 @@
           </div>
           <div class="panel-actions">
             <button @click="$emit('add-part')">New part</button>
-            <button
-              :disabled="parts.length === 0"
-              :class="{ active: exploding }"
-              :title="
-                exploding
-                  ? 'Turn explode off — every part returns to its original placement'
-                  : 'Explode — with no tool active, left-drag away from the model center to spread the parts apart; other tools keep working on the exploded model'
-              "
-              @click="$emit('toggle-explode')"
-            >
-              {{ exploding ? "Turn off explode" : "Explode" }}
-            </button>
           </div>
         </template>
 
@@ -197,7 +185,6 @@ defineProps<{
   mirror: boolean;
   activePartId: string | null;
   strokeCounts: Record<string, number>;
-  exploding: boolean;
   /** Display colour of each part (matches the sketch view). */
   partColors: Record<string, string>;
 }>();
@@ -207,7 +194,6 @@ const emit = defineEmits<{
   "set-active-part": [partId: string];
   "add-part": [];
   "remove-part": [partId: string];
-  "toggle-explode": [];
   "save-pose": [];
   "apply-pose": [poseId: string];
   "remove-pose": [poseId: string];

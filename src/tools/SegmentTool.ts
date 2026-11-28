@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type { SketchDocument } from "../core/SketchDocument";
 import type { UndoStack } from "../core/undo";
-import { setStrokesPartCommand } from "../core/undo";
+import { moveStrokeToPart, setStrokesPartCommand } from "../core/undo";
 import type { Viewport } from "../engine/Viewport";
 import type { StrokeRenderer } from "../engine/StrokeRenderer";
 import { collectPickables, pickAllStrokes } from "../engine/picking";
@@ -115,10 +115,10 @@ export class SegmentTool {
       if (!stroke) continue;
       if (this.mode === "add" && stroke.partId !== this.activePartId) {
         if (!this.dragChanges.has(id)) this.dragChanges.set(id, stroke.partId);
-        this.doc.setStrokePart(id, this.activePartId);
+        moveStrokeToPart(this.doc, id, this.activePartId);
       } else if (this.mode === "remove" && stroke.partId === this.activePartId) {
         if (!this.dragChanges.has(id)) this.dragChanges.set(id, stroke.partId);
-        this.doc.setStrokePart(id, undefined);
+        moveStrokeToPart(this.doc, id, undefined);
       }
     }
   }

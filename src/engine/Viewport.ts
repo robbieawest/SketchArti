@@ -50,6 +50,9 @@ export class Viewport {
   /** Sees every finger touch-down before the tools and camera do; returning
    *  true claims it, and neither the tools nor the camera get it. */
   touchInterceptor?: (event: PointerEvent) => boolean;
+  /** Like `touchInterceptor` but for finger *and* pen, and asked first:
+   *  a held on-screen button (erase / segment) owns the other hand. */
+  modalInterceptor?: (event: PointerEvent) => boolean;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -150,9 +153,12 @@ export class Viewport {
   }
 
   private onTouchFilter = (event: PointerEvent): void => {
-    if (event.pointerType === "pen") {
-      this.pensDown.add(event.pointerId);
-    } else if (event.pointerType === "touch") {
+    if (event.pointerType === "pen") this.pensDown.add(event.pointerId);
+    if (event.pointerType !== "mouse" && this.modalInterceptor?.(event)) {
+      event.stopPropagation();
+      return;
+    }
+    if (event.pointerType === "touch") {
       if (this.pensDown.size > 0 || this.touchInterceptor?.(event)) event.stopPropagation();
     }
   };

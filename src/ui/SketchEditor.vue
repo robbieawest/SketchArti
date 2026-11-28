@@ -8,17 +8,36 @@
          pointer events through to the canvas; only its contents take them. -->
     <div class="overlay">
       <nav class="palette" :class="{ compact: touchUi }" aria-label="Tools">
-        <button
-          v-for="tool in TOOL_BUTTONS"
-          :key="tool.name"
-          class="tool"
-          :class="{ active: activeTool === tool.name }"
-          :title="tool.title"
-          @click="toggleTool(tool.name)"
-        >
-          <span class="tool-label">{{ tool.label }}</span>
-          <kbd v-if="!touchUi">{{ tool.key }}</kbd>
-        </button>
+        <template v-for="tool in TOOL_BUTTONS" :key="tool.name">
+          <button
+            class="tool"
+            :class="{
+              active: activeTool === tool.name,
+              held: holdKind !== null && holdKind === HOLD_OF[tool.name],
+            }"
+            :title="touchUi && HOLD_OF[tool.name] ? HOLD_TITLES[HOLD_OF[tool.name]!] : tool.title"
+            @pointerdown="startHold(HOLD_OF[tool.name], $event)"
+            @pointerup="endHold($event)"
+            @pointercancel="cancelHold"
+            @click="onToolClick(tool.name)"
+          >
+            <span class="tool-label">{{ tool.label }}</span>
+            <kbd v-if="!touchUi">{{ tool.key }}</kbd>
+          </button>
+          <!-- touch only: hold to take marked strokes out of their part -->
+          <button
+            v-if="touchUi && tool.name === 'segment'"
+            class="tool"
+            :class="{ held: holdKind === 'remove' }"
+            :title="HOLD_TITLES.remove"
+            @pointerdown="startHold('remove', $event)"
+            @pointerup="endHold($event)"
+            @pointercancel="cancelHold"
+            @click="onToolClick(null)"
+          >
+            <span class="tool-label">Unsegment</span>
+          </button>
+        </template>
       </nav>
 
       <div class="topbar">
@@ -122,6 +141,19 @@
 
           <template v-else-if="activeTool === 'segment'">
             <div class="group">
+              <button
+                :disabled="partsList.length === 0 && !explodeMode"
+                :title="
+                  explodeMode
+                    ? 'Turn explode off — every part returns to its original placement'
+                    : 'Explode — spread the parts apart, then drag away from the model center to spread them further; Collapse puts them back'
+                "
+                @click="toggleExplode"
+              >
+                {{ explodeMode ? "Collapse" : "Explode" }}
+              </button>
+            </div>
+            <div class="group">
               <span class="caption">Pen</span>
               <select
                 v-model="segmentMode"
@@ -155,6 +187,17 @@
                   {{ label }}
                 </option>
               </select>
+            </div>
+          </template>
+          <template v-if="activeTool === 'none' && explodeMode">
+            <div class="group">
+              <span class="caption">Exploded</span>
+              <button
+                title="Turn explode off — every part returns to its original placement"
+                @click="toggleExplode"
+              >
+                Collapse
+              </button>
             </div>
           </template>
         </div>
@@ -211,13 +254,11 @@
       :mirror="mirrorRange"
       :active-part-id="activePartId"
       :stroke-counts="strokeCounts"
-      :exploding="explodeMode"
       :part-colors="partColors"
       @set-expanded="setExpanded"
       @set-active-part="setActivePart"
       @add-part="addPart"
       @remove-part="removePart"
-      @toggle-explode="toggleExplode"
       @save-pose="savePose"
       @apply-pose="applyPose"
       @remove-pose="removePose"
@@ -251,6 +292,7 @@ import type { ReferenceModel } from "../reference/model";
 import { GUIDE_LABELS, STUDY_CONFIG } from "./studyConfig";
 import { DrawTool, type FingerMode } from "../tools/DrawTool";
 import { SketchPlaneWidget } from "../engine/SketchPlaneWidget";
+import { StrokeMarker, type MarkKind } from "../tools/StrokeMarker";
 import { EraseTool } from "../tools/EraseTool";
 import { SelectTool } from "../tools/SelectTool";
 import { SegmentTool, type SegmentMode } from "../tools/SegmentTool";
@@ -262,6 +304,9 @@ import type { SketchDocument } from "../core/SketchDocument";
 import {
   applyPoseCommand,
   collapseCommand,
+  compoundCommand,
+  removeStrokeCommand,
+  setStrokesPartCommand,
   resetArticulationCommand,
   type UndoStack,
 } from "../core/undo";
@@ -376,6 +421,7 @@ let jointTool: JointTool | undefined;
 let jointLines: JointLines | undefined;
 let guide: ReferenceGuide | undefined;
 let planeWidget: SketchPlaneWidget | undefined;
+let strokeMarker: StrokeMarker | undefined;
 
 const activeTool = ref<ToolName>("none");
 /** Explode mode persists across tool switches so you can draw, select, etc.
@@ -393,6 +439,30 @@ const touchUi = ref(
   typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true,
 );
 const fingerMode = ref<FingerMode>("draw");
+
+/** Touch hold buttons (TOUCH_MODE.md): palette buttons that, while held by
+ *  a finger, let the other hand mark strokes; release applies it. A quick
+ *  tap still switches tool. */
+const HOLD_OF: Partial<Record<Exclude<ToolName, "none">, MarkKind>> = {
+  erase: "erase",
+  segment: "add",
+};
+const HOLD_TITLES: Record<MarkKind, string> = {
+  erase: "Hold, and mark strokes with another finger or the Pencil; let go to erase them. Tap for the Erase tool.",
+  add: "Hold, and mark strokes with another finger or the Pencil; let go to add them to the active part. Tap for the Segment tool.",
+  remove: "Hold, and mark strokes with another finger or the Pencil; let go to take them out of their part.",
+};
+const HOLD_HINTS: Record<MarkKind, string> = {
+  erase: "Mark strokes to erase with another finger or the Pencil · let go to erase",
+  add: "Mark strokes to add to the active part · let go to add",
+  remove: "Mark strokes to take out of their part · let go to remove",
+};
+/** A tap shorter than this (with nothing marked) is a click, not a hold. */
+const HOLD_TAP_MS = 350;
+const holdKind = ref<MarkKind | null>(null);
+let holdStartTime = 0;
+/** The click that follows a real hold must not also toggle the tool. */
+let suppressClick = false;
 const canUndo = ref(false);
 const canRedo = ref(false);
 
@@ -439,6 +509,7 @@ const activePart = computed(() =>
 let partCounter = doc.allParts().length;
 
 const hint = computed(() => {
+  if (holdKind.value) return HOLD_HINTS[holdKind.value];
   switch (activeTool.value) {
     case "joint":
       if (!editingJointId.value) {
@@ -449,6 +520,9 @@ const hint = computed(() => {
       }
       return "T moves the pivot, R aims the arrow; arm a motion in the panel to demonstrate its range";
     case "draw":
+      if (explodeMode.value && !selectedPart.value) {
+        return "Exploded view: pick a part in the Parts panel to draw into it (or collapse first)";
+      }
       if (!touchUi.value) return "";
       return fingerMode.value === "draw"
         ? "One finger draws · two fingers pan and zoom · switch to Manipulate to anchor the plane or orbit"
@@ -457,7 +531,7 @@ const hint = computed(() => {
       return activePart.value ? `Painting: ${activePart.value.name}` : "No active part";
     case "none":
       return explodeMode.value
-        ? "Drag away from the model's center to explode it; turn explode off in the Parts panel to restore it"
+        ? "Drag away from the model's center to spread the parts further; Collapse puts them back"
         : "";
     default:
       return "";
@@ -475,6 +549,7 @@ onMounted(() => {
   surface = new CanvasSurface(viewport);
   drawTool = new DrawTool(viewport, surface, doc, undoStack, strokeRenderer);
   planeWidget = new SketchPlaneWidget(viewport, surface);
+  strokeMarker = new StrokeMarker(viewport, doc, strokeRenderer);
   drawTool.widget = planeWidget;
   drawTool.onAnchorTap = (change, count, on) => {
     emit("panel", "sketching", change === "add" ? "plane-anchor" : "plane-anchor-remove", {
@@ -614,6 +689,63 @@ watch(snap, (level) => {
 function orientPlane(orientation: PlaneOrientation): void {
   surface?.setOrientation(orientation);
   emit("panel", null, "orient-plane", { orientation });
+}
+
+function startHold(kind: MarkKind | undefined, event: PointerEvent): void {
+  if (!kind || event.pointerType === "mouse" || !touchUi.value || !strokeMarker) return;
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  holdKind.value = kind;
+  holdStartTime = performance.now();
+  const activePartNow = activePartId.value;
+  strokeMarker.begin(kind, (id) => {
+    const partId = doc.getStroke(id)?.partId;
+    if (kind === "remove") return partId !== undefined;
+    if (kind === "add") return !activePartNow || partId !== activePartNow;
+    return true;
+  });
+}
+
+function endHold(event: PointerEvent): void {
+  if (!holdKind.value || !strokeMarker) return;
+  const kind = holdKind.value;
+  const ids = strokeMarker.end();
+  holdKind.value = null;
+  const quick = performance.now() - holdStartTime < HOLD_TAP_MS;
+  if (ids.length === 0 && quick && event.type === "pointerup") return; // a tap: the click toggles
+  suppressClick = true;
+  if (ids.length === 0) return;
+  if (kind === "erase") {
+    undoStack.push(compoundCommand("Erase strokes", ids.map((id) => removeStrokeCommand(doc, id))));
+    emit("panel", "sketching", "hold-erase", { count: ids.length });
+  } else {
+    if (kind === "add" && !activePartId.value) addPart();
+    const partId = kind === "add" ? activePartId.value ?? undefined : undefined;
+    undoStack.push(
+      setStrokesPartCommand(
+        doc,
+        ids.map((strokeId) => ({ strokeId, before: doc.getStroke(strokeId)?.partId, after: partId })),
+        kind === "add" ? "Add strokes to part" : "Remove strokes from part",
+      ),
+    );
+    emit("panel", "segmenting", kind === "add" ? "hold-add" : "hold-remove", {
+      count: ids.length,
+      ...(partId && { partId }),
+    });
+  }
+}
+
+function cancelHold(): void {
+  strokeMarker?.cancel();
+  holdKind.value = null;
+}
+
+/** Palette click; `null` for hold-only buttons (nothing to toggle). */
+function onToolClick(tool: Exclude<ToolName, "none"> | null): void {
+  if (suppressClick) {
+    suppressClick = false;
+    return;
+  }
+  if (tool) toggleTool(tool);
 }
 
 function onAnyPointerDown(event: PointerEvent): void {
@@ -948,6 +1080,15 @@ function onKeyDown(event: KeyboardEvent): void {
 
 .tool.active {
   background: #ffd16b;
+}
+
+.palette.compact .tool {
+  /* a held button must not scroll the palette */
+  touch-action: none;
+}
+
+.tool.held {
+  background: #ff9d94;
 }
 
 .topbar {

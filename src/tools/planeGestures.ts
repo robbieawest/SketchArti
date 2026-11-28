@@ -37,6 +37,9 @@ export interface GestureView {
 
 /** Axis rotation: radius of the virtual wheel (the plane's half-width). */
 const ROLL_RADIUS = 2.5;
+/** Every rotation turns this much more than the finger's own motion
+ *  (tuned on the iPad: 1:1 felt sluggish). Slides stay 1:1. */
+export const ROTATION_GAIN = 1.3;
 
 export function startPlaneGesture(
   hold: HoldTarget,
@@ -163,7 +166,7 @@ class AxisRotate implements PlaneGesture {
     } else if (this.knob) {
       angle = this.knob.update(rayAt(finger, this.view), finger);
     }
-    const turn = new THREE.Quaternion().setFromAxisAngle(this.axis, angle);
+    const turn = new THREE.Quaternion().setFromAxisAngle(this.axis, angle * ROTATION_GAIN);
     return {
       position: this.start.position.clone(),
       quaternion: turn.multiply(this.start.quaternion),
@@ -252,7 +255,7 @@ class BezelSlideSpin implements PlaneGesture {
       return { position: this.start.position.clone(), quaternion: this.start.quaternion.clone() };
     }
     const cross = new THREE.Vector3().crossVectors(this.from.dir, now.dir);
-    const angle = Math.atan2(cross.dot(this.normal), this.from.dir.dot(now.dir));
+    const angle = Math.atan2(cross.dot(this.normal), this.from.dir.dot(now.dir)) * ROTATION_GAIN;
     const spin = new THREE.Quaternion().setFromAxisAngle(this.normal, angle);
     // turn about the fingers' midpoint, then follow it
     const position = this.start.position.clone().sub(this.from.mid).applyQuaternion(spin).add(now.mid);
@@ -301,14 +304,17 @@ class CenterOrbit implements PlaneGesture {
 
   update(fingersPx: THREE.Vector2[]): PlanePose {
     const ball = this.ball(this.anchorPx(fingersPx));
-    const orbit = new THREE.Quaternion().setFromUnitVectors(this.prevBall, ball);
+    const orbit = scaleRotation(
+      new THREE.Quaternion().setFromUnitVectors(this.prevBall, ball),
+      ROTATION_GAIN,
+    );
     this.prevBall = ball;
     let step = orbit;
     if (this.prevPair !== undefined && fingersPx.length >= 2) {
       const pair = pairAngle(fingersPx);
       const spin = new THREE.Quaternion().setFromAxisAngle(
         new THREE.Vector3(0, 0, 1),
-        wrapAngle(pair - this.prevPair),
+        wrapAngle(pair - this.prevPair) * ROTATION_GAIN,
       );
       this.prevPair = pair;
       step = spin.multiply(orbit);
@@ -324,4 +330,12 @@ class CenterOrbit implements PlaneGesture {
       quaternion: this.rotation.clone().multiply(this.start.quaternion),
     };
   }
+}
+
+/** The same rotation axis, angle multiplied by `gain`. */
+function scaleRotation(q: THREE.Quaternion, gain: number): THREE.Quaternion {
+  const angle = 2 * Math.acos(THREE.MathUtils.clamp(q.w, -1, 1));
+  if (angle < 1e-9) return q;
+  const axis = new THREE.Vector3(q.x, q.y, q.z).normalize();
+  return new THREE.Quaternion().setFromAxisAngle(axis, angle * gain);
 }
