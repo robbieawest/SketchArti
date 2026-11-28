@@ -8,37 +8,48 @@
          pointer events through to the canvas; only its contents take them. -->
     <div class="overlay">
       <nav class="palette" :class="{ compact: touchUi }" aria-label="Tools">
-        <template v-for="tool in TOOL_BUTTONS" :key="tool.name">
-          <button
-            class="tool"
-            :class="{
-              active: activeTool === tool.name,
-              held: holdKind !== null && holdKind === HOLD_OF[tool.name],
-            }"
-            :title="touchUi && HOLD_OF[tool.name] ? HOLD_TITLES[HOLD_OF[tool.name]!] : tool.title"
-            @pointerdown="startHold(HOLD_OF[tool.name], $event)"
-            @pointerup="endHold($event)"
-            @pointercancel="cancelHold"
-            @click="onToolClick(tool.name)"
-          >
-            <span class="tool-label">{{ tool.label }}</span>
-            <kbd v-if="!touchUi">{{ tool.key }}</kbd>
-          </button>
-          <!-- touch only: hold to take marked strokes out of their part -->
-          <button
-            v-if="touchUi && tool.name === 'segment'"
-            class="tool"
-            :class="{ held: holdKind === 'remove' }"
-            :title="HOLD_TITLES.remove"
-            @pointerdown="startHold('remove', $event)"
-            @pointerup="endHold($event)"
-            @pointercancel="cancelHold"
-            @click="onToolClick(null)"
-          >
-            <span class="tool-label">Unsegment</span>
-          </button>
-        </template>
+        <button
+          v-for="tool in paletteTools"
+          :key="tool.name"
+          class="tool"
+          :class="{ active: activeTool === tool.name }"
+          :title="tool.title"
+          @click="toggleTool(tool.name)"
+        >
+          <span class="tool-label">{{ tool.label }}</span>
+          <kbd v-if="!touchUi">{{ tool.key }}</kbd>
+        </button>
       </nav>
+
+      <!-- touch: hold buttons for the left thumb; the other hand marks
+           strokes, letting go applies it (TOUCH_MODE.md) -->
+      <div v-if="touchUi && holdButtons.length > 0" class="hold-stack">
+        <button
+          v-for="kind in holdButtons"
+          :key="kind"
+          class="hold"
+          :class="[kind, { held: holdKind === kind }]"
+          :aria-label="HOLD_LABELS[kind]"
+          :title="HOLD_TITLES[kind]"
+          @pointerdown="startHold(kind, $event)"
+          @pointerup="endHold"
+          @pointercancel="cancelHold"
+          @contextmenu.prevent
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <template v-if="kind === 'erase'">
+              <path d="M8 20h12" />
+              <path d="M4.5 15.5l9-9a2 2 0 0 1 2.8 0l2.2 2.2a2 2 0 0 1 0 2.8L12 18H7l-2.5-2.5z" />
+              <path d="M9 11l5 5" />
+            </template>
+            <template v-else>
+              <rect x="4" y="4" width="16" height="16" rx="3" />
+              <path d="M8 12h8" />
+              <path v-if="kind === 'add'" d="M12 8v8" />
+            </template>
+          </svg>
+        </button>
+      </div>
 
       <div class="topbar">
         <!-- options for the active tool -->
@@ -243,7 +254,8 @@
 
       <div class="side">
     <bottom-panels
-      :expanded="expandedPanel"
+      :visible="visiblePanels"
+      :collapsed="collapsedPanels"
       :parts="partsList"
       :poses="posesList"
       :joints="jointsList"
@@ -255,7 +267,7 @@
       :active-part-id="activePartId"
       :stroke-counts="strokeCounts"
       :part-colors="partColors"
-      @set-expanded="setExpanded"
+      @toggle-collapsed="toggleCollapsed"
       @set-active-part="setActivePart"
       @add-part="addPart"
       @remove-part="removePart"
@@ -359,9 +371,9 @@ const TOOL_BUTTONS: { name: Exclude<ToolName, "none">; label: string; key: strin
   },
   {
     name: "segment",
-    label: "Segment",
+    label: "Parts",
     key: "G",
-    title: "Segment (G) — drag a pen through strokes to add/remove them from the active part (see Parts panel)",
+    title: "Parts (G) — drag a pen through strokes to add/remove them from the active part; the Parts panel shows here",
   },
   {
     name: "joint",
@@ -373,7 +385,7 @@ const TOOL_BUTTONS: { name: Exclude<ToolName, "none">; label: string; key: strin
     name: "articulate",
     label: "Articulate",
     key: "A",
-    title: "Articulate (A) — grab a part and drag it: turn it like a knob around its joint, or slide it; R/T switch motion when a joint has several. IK (Articulations panel) drags parts freely. Turn explode off first.",
+    title: "Articulate (A) — grab a part and drag it: turn it like a knob around its joint, or slide it; R/T switch motion when a joint has several. IK (Poses panel) drags parts freely. Turn explode off first.",
   },
 ];
 
@@ -440,33 +452,51 @@ const touchUi = ref(
 );
 const fingerMode = ref<FingerMode>("draw");
 
-/** Touch hold buttons (TOUCH_MODE.md): palette buttons that, while held by
- *  a finger, let the other hand mark strokes; release applies it. A quick
- *  tap still switches tool. */
-const HOLD_OF: Partial<Record<Exclude<ToolName, "none">, MarkKind>> = {
-  erase: "erase",
-  segment: "add",
+/** Touch hold buttons (TOUCH_MODE.md): held by the left thumb while the
+ *  other hand marks strokes; letting go applies it as one undo step. */
+const HOLD_LABELS: Record<MarkKind, string> = {
+  erase: "Erase",
+  add: "Segment",
+  remove: "Unsegment",
 };
 const HOLD_TITLES: Record<MarkKind, string> = {
-  erase: "Hold, and mark strokes with another finger or the Pencil; let go to erase them. Tap for the Erase tool.",
-  add: "Hold, and mark strokes with another finger or the Pencil; let go to add them to the active part. Tap for the Segment tool.",
-  remove: "Hold, and mark strokes with another finger or the Pencil; let go to take them out of their part.",
+  erase: "Erase — hold, and mark strokes with your other hand (again to unmark); let go to erase them",
+  add: "Segment — hold, and mark strokes with your other hand (again to unmark); let go to add them to the active part",
+  remove: "Unsegment — hold, and mark strokes with your other hand (again to unmark); let go to take them out of their part",
 };
 const HOLD_HINTS: Record<MarkKind, string> = {
-  erase: "Mark strokes to erase with another finger or the Pencil · let go to erase",
-  add: "Mark strokes to add to the active part · let go to add",
-  remove: "Mark strokes to take out of their part · let go to remove",
+  erase: "Mark strokes to erase (again to unmark) · let go to erase",
+  add: "Mark strokes to add to the active part (again to unmark) · let go to add",
+  remove: "Mark strokes to take out of their part (again to unmark) · let go to remove",
 };
-/** A tap shorter than this (with nothing marked) is a click, not a hold. */
-const HOLD_TAP_MS = 350;
 const holdKind = ref<MarkKind | null>(null);
-let holdStartTime = 0;
-/** The click that follows a real hold must not also toggle the tool. */
-let suppressClick = false;
 const canUndo = ref(false);
 const canRedo = ref(false);
 
-const expandedPanel = ref<PanelName | null>(null);
+/** Each tab shows only its own panel (bottom right); whether a panel is
+ *  collapsed is remembered per viewer (browser storage, best effort). */
+const PANELS_OF: Partial<Record<ToolName, PanelName[]>> = {
+  segment: ["parts"],
+  joint: ["articulations"],
+  articulate: ["poses"],
+};
+const COLLAPSED_KEY = "sketcharti.collapsedPanels";
+const collapsedPanels = ref<Partial<Record<PanelName, boolean>>>(loadCollapsed());
+const visiblePanels = computed<PanelName[]>(() =>
+  // the exploded no-tool state belongs to the Parts tab
+  activeTool.value === "none" && explodeMode.value
+    ? ["parts"]
+    : (PANELS_OF[activeTool.value] ?? []),
+);
+
+function loadCollapsed(): Partial<Record<PanelName, boolean>> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_KEY);
+    return raw ? (JSON.parse(raw) as Partial<Record<PanelName, boolean>>) : {};
+  } catch {
+    return {};
+  }
+}
 const activePartId = ref<string | null>(null);
 /** The part selected via double-click in select mode; drawing joins it. */
 const selectedPart = ref<string | null>(null);
@@ -508,6 +538,14 @@ const activePart = computed(() =>
 );
 let partCounter = doc.allParts().length;
 
+/** On touch, erasing is the Draw tab's hold button, not a tool of its own. */
+const paletteTools = computed(() =>
+  touchUi.value ? TOOL_BUTTONS.filter((t) => t.name !== "erase") : TOOL_BUTTONS,
+);
+const holdButtons = computed<MarkKind[]>(() =>
+  activeTool.value === "draw" ? ["erase"] : activeTool.value === "segment" ? ["add", "remove"] : [],
+);
+
 const hint = computed(() => {
   if (holdKind.value) return HOLD_HINTS[holdKind.value];
   switch (activeTool.value) {
@@ -521,7 +559,7 @@ const hint = computed(() => {
       return "T moves the pivot, R aims the arrow; arm a motion in the panel to demonstrate its range";
     case "draw":
       if (explodeMode.value && !selectedPart.value) {
-        return "Exploded view: pick a part in the Parts panel to draw into it (or collapse first)";
+        return "Exploded view: pick a part in the Parts tab to draw into it (or collapse first)";
       }
       if (!touchUi.value) return "";
       return fingerMode.value === "draw"
@@ -691,11 +729,10 @@ function orientPlane(orientation: PlaneOrientation): void {
   emit("panel", null, "orient-plane", { orientation });
 }
 
-function startHold(kind: MarkKind | undefined, event: PointerEvent): void {
-  if (!kind || event.pointerType === "mouse" || !touchUi.value || !strokeMarker) return;
+function startHold(kind: MarkKind, event: PointerEvent): void {
+  if (!strokeMarker || holdKind.value) return;
   (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
   holdKind.value = kind;
-  holdStartTime = performance.now();
   const activePartNow = activePartId.value;
   strokeMarker.begin(kind, (id) => {
     const partId = doc.getStroke(id)?.partId;
@@ -705,14 +742,11 @@ function startHold(kind: MarkKind | undefined, event: PointerEvent): void {
   });
 }
 
-function endHold(event: PointerEvent): void {
+function endHold(): void {
   if (!holdKind.value || !strokeMarker) return;
   const kind = holdKind.value;
   const ids = strokeMarker.end();
   holdKind.value = null;
-  const quick = performance.now() - holdStartTime < HOLD_TAP_MS;
-  if (ids.length === 0 && quick && event.type === "pointerup") return; // a tap: the click toggles
-  suppressClick = true;
   if (ids.length === 0) return;
   if (kind === "erase") {
     undoStack.push(compoundCommand("Erase strokes", ids.map((id) => removeStrokeCommand(doc, id))));
@@ -737,15 +771,6 @@ function endHold(event: PointerEvent): void {
 function cancelHold(): void {
   strokeMarker?.cancel();
   holdKind.value = null;
-}
-
-/** Palette click; `null` for hold-only buttons (nothing to toggle). */
-function onToolClick(tool: Exclude<ToolName, "none"> | null): void {
-  if (suppressClick) {
-    suppressClick = false;
-    return;
-  }
-  if (tool) toggleTool(tool);
 }
 
 function onAnyPointerDown(event: PointerEvent): void {
@@ -793,9 +818,7 @@ function activate(tool: ToolName): void {
   // obstruct clicks on strokes
   surface?.setVisible(tool === "draw" && canvasVisible.value);
 
-  if (tool === "joint" || tool === "articulate") {
-    expandedPanel.value = "articulations";
-  } else if (tool === "segment") {
+  if (tool === "segment") {
     // segmentation needs a target part: create one if none exists yet, and
     // surface the parts panel for orientation
     if (!activePartId.value) {
@@ -803,7 +826,6 @@ function activate(tool: ToolName): void {
     } else {
       segmentTool?.setActivePart(activePartId.value);
     }
-    expandedPanel.value = "parts";
   }
   if (changed) emit("tool", tool);
 }
@@ -819,9 +841,15 @@ function toggleTool(tool: ToolName): void {
   activate(tool === activeTool.value ? "none" : tool);
 }
 
-function setExpanded(panel: PanelName | null): void {
-  expandedPanel.value = panel;
-  emit("panel", null, panel ? "open-panel" : "close-panel", { panel });
+function toggleCollapsed(panel: PanelName): void {
+  const collapsed = !collapsedPanels.value[panel];
+  collapsedPanels.value = { ...collapsedPanels.value, [panel]: collapsed };
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify(collapsedPanels.value));
+  } catch {
+    // storage unavailable (private mode…): just don't remember
+  }
+  emit("panel", null, collapsed ? "close-panel" : "open-panel", { panel });
 }
 
 function resetArticulation(): void {
@@ -913,7 +941,6 @@ function toggleExplode(): void {
     activate("none");
     // start with a small spread so toggling visibly does something
     if (!doc.exploded) explodeTool?.setFactor(0.5);
-    expandedPanel.value = "parts";
   }
   emit("panel", "segmenting", "toggle-explode", { on: explodeMode.value });
 }
@@ -941,7 +968,6 @@ function savePose(): void {
     transforms,
   };
   doc.addPose(pose);
-  expandedPanel.value = "poses";
   emit("panel", "posing", "save-pose", { poseId: pose.id });
 }
 
@@ -1082,13 +1108,53 @@ function onKeyDown(event: KeyboardEvent): void {
   background: #ffd16b;
 }
 
-.palette.compact .tool {
-  /* a held button must not scroll the palette */
-  touch-action: none;
+.hold-stack {
+  position: absolute;
+  left: 14px;
+  bottom: 22%;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  pointer-events: none;
 }
 
-.tool.held {
-  background: #ff9d94;
+.hold {
+  pointer-events: auto;
+  touch-action: none;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 0 14px rgba(0, 0, 0, 0.18);
+  color: #333;
+  cursor: pointer;
+}
+
+.hold svg {
+  width: 30px;
+  height: 30px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hold.held {
+  color: #fff;
+  transform: scale(1.08);
+}
+.hold.erase.held {
+  background: #e3332c;
+}
+.hold.add.held {
+  background: #9e59ff;
+}
+.hold.remove.held {
+  background: #8c8c8c;
 }
 
 .topbar {

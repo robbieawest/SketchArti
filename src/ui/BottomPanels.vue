@@ -1,12 +1,21 @@
 <template>
   <div class="panels">
-    <div v-for="panel in panels" :key="panel" class="panel">
-      <div v-if="expanded === panel" class="panel-body">
+    <div v-for="panel in shown" :key="panel" class="panel">
+      <button
+        class="panel-header"
+        :title="headerTooltips[panel]"
+        :aria-expanded="!collapsed[panel]"
+        @click="$emit('toggle-collapsed', panel)"
+      >
+        <span>{{ panelLabels[panel] }}</span>
+        <span class="chevron">{{ collapsed[panel] ? "^" : "v" }}</span>
+      </button>
+      <div v-if="!collapsed[panel]" class="panel-body">
         <!-- Parts -->
         <template v-if="panel === 'parts'">
           <div v-if="parts.length === 0" class="empty">
             No parts yet. Create one, then paint strokes into it with the
-            Segment tool.
+            Parts tab's pen.
           </div>
           <div
             v-for="part in parts"
@@ -61,6 +70,25 @@
           </div>
           <div class="panel-actions">
             <button @click="$emit('save-pose')">Save pose</button>
+            <label
+              v-if="joints.length > 0"
+              class="ik-toggle"
+              title="Inverse kinematics — drag a part freely and the joint chain solves to follow"
+            >
+              <input
+                type="checkbox"
+                :checked="ik"
+                @change="$emit('toggle-ik')"
+              />
+              IK
+            </label>
+            <button
+              v-if="joints.length > 0"
+              title="Return every joint to its rest pose (undoable)"
+              @click="$emit('reset-articulation')"
+            >
+              Reset pose
+            </button>
           </div>
         </template>
 
@@ -132,49 +160,24 @@
             >
               New joint
             </button>
-            <label
-              v-if="joints.length > 0"
-              class="ik-toggle"
-              title="Inverse kinematics — drag a part freely with the Articulate tool and the joint chain solves to follow"
-            >
-              <input
-                type="checkbox"
-                :checked="ik"
-                @change="$emit('toggle-ik')"
-              />
-              IK
-            </label>
-            <button
-              v-if="joints.length > 0"
-              title="Return every joint to its rest pose (undoable)"
-              @click="$emit('reset-articulation')"
-            >
-              Reset pose
-            </button>
           </div>
         </template>
       </div>
-
-      <button
-        class="panel-header"
-        :title="headerTooltips[panel]"
-        @click="$emit('set-expanded', expanded === panel ? null : panel)"
-      >
-        <span>{{ panelLabels[panel] }}</span>
-        <span class="chevron">{{ expanded === panel ? "v" : "^" }}</span>
-      </button>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { computed } from "vue";
 import type { Joint, JointDofName, Part, Pose } from "../core/types";
 import { JOINT_DOF_NAMES, dofUnlocked, jointKindLabel } from "../core/types";
 
 export type PanelName = "parts" | "poses" | "articulations";
 
-defineProps<{
-  expanded: PanelName | null;
+const props = defineProps<{
+  /** The panels the current tab shows (others are hidden). */
+  visible: PanelName[];
+  collapsed: Partial<Record<PanelName, boolean>>;
   parts: Part[];
   poses: Pose[];
   joints: Joint[];
@@ -190,7 +193,7 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{
-  "set-expanded": [panel: PanelName | null];
+  "toggle-collapsed": [panel: PanelName];
   "set-active-part": [partId: string];
   "add-part": [];
   "remove-part": [partId: string];
@@ -241,16 +244,17 @@ function jointTooltip(joint: Joint): string {
 }
 
 const panels: PanelName[] = ["articulations", "poses", "parts"];
+const shown = computed(() => panels.filter((p) => props.visible.includes(p)));
 const panelLabels: Record<PanelName, string> = {
   parts: "Parts",
   poses: "Poses",
   articulations: "Articulations",
 };
 const headerTooltips: Record<PanelName, string> = {
-  parts: "Part segmentation — group strokes into parts with the Segment tool",
+  parts: "Parts — group strokes into parts (Parts tab)",
   poses: "Saved poses — snapshots of every stroke's placement",
   articulations:
-    "Joints between parts — articulate them with the Articulate tool (A), toggle IK here",
+    "Joints between parts — create them and demonstrate their ranges (Joint tab)",
 };
 </script>
 
@@ -299,9 +303,12 @@ const headerTooltips: Record<PanelName, string> = {
 }
 
 .panel-body {
+  /* opens small (a fixed share of the screen), shrinks if space runs out,
+     scrolls inside */
+  flex: 0 1 26vh;
   background: #ffffff;
   border-radius: 12px;
-  margin-bottom: 6px;
+  margin-top: 6px;
   padding: 10px;
   min-height: 0;
   overflow-y: auto;

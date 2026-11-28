@@ -106,7 +106,7 @@
             <div class="tips">
               <strong>Tips</strong>
               <span>Rough is fine. Outlines and the main shapes are enough; you don't need shading or detail.</span>
-              <span>Before drawing each moving piece, click <strong>New part</strong> in the Parts panel. The new part is selected, so everything you draw next goes straight into it, and most of the next step is done for you.</span>
+              <span>Before drawing each moving piece, click <strong>New part</strong> in the Parts panel (Parts tab). The new part is selected, so everything you draw next goes straight into it, and most of the next step is done for you.</span>
               <span><em>Guide</em> (top right) shows a faint box or outline of the reference to help with proportions.</span>
             </div>
           </div>
@@ -129,10 +129,10 @@
           </TutorialClip>
           <div class="howto">
             <ol>
-              <li>Click <strong>New part</strong> in the Parts panel. The new part is selected, so strokes you draw now are added to it automatically (they preview purple).</li>
+              <li>Click <strong>New part</strong> in the Parts panel (Parts tab). The new part is selected, so strokes you draw now are added to it automatically (they preview purple).</li>
               <li>To sort strokes you've already drawn, press <strong>G</strong> and drag through them to put them into the active part. Switch the pen to <em>remove</em> to take strokes back out.</li>
               <li>Click a part in the panel to select it again and keep adding to it.</li>
-              <li>In the Segment tool, click <strong>Explode</strong> (top bar), then drag away from the model to spread the parts apart, so they're easier to see and work on. <strong>Collapse</strong> puts them back. While exploded, pick a part before drawing: new strokes go into it.</li>
+              <li>In the Parts tab, click <strong>Explode</strong> (top bar), then drag away from the model to spread the parts apart, so they're easier to see and work on. <strong>Collapse</strong> puts them back. While exploded, pick a part before drawing: new strokes go into it.</li>
             </ol>
             <div class="tips">
               <strong>Tips</strong>
