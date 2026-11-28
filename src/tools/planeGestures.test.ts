@@ -63,30 +63,44 @@ describe("plane gestures", () => {
     expect(next.position.y).toBeCloseTo(0, 6);
   });
 
-  it("axis + 1 finger turns about the axis, keeping the touch under the finger", () => {
-    // tilted view so the turn isn't seen edge-on
-    const camera = new THREE.PerspectiveCamera(50, size.x / size.y, 0.1, 100);
-    camera.position.set(0, 6, 8);
-    camera.lookAt(0, 0, 0);
-    camera.updateMatrixWorld();
-    const tilted = { camera, size };
-    const g = startPlaneGesture({ kind: "axis", axis: 0 }, [px(V(0, 1.5, 0), tilted)], pose(), tilted);
-    // the target: the touched point turned 30° toward +z about x
-    const target = V(0, 1.5 * Math.cos(Math.PI / 6), 1.5 * Math.sin(Math.PI / 6));
-    let next = pose();
-    for (let i = 1; i <= 5; i++) {
-      next = g.update([px(target.clone().lerp(V(0, 1.5, 0), 1 - i / 5), tilted)]);
-    }
-    const y = V(0, 1, 0).applyQuaternion(next.quaternion);
-    expect(Math.atan2(y.z, y.y)).toBeCloseTo(Math.PI / 6, 2);
-    expect(next.position.length()).toBeCloseTo(0, 6);
-  });
-
-  it("axis + 1 finger seen edge-on swings toward the viewer", () => {
-    const g = startPlaneGesture({ kind: "axis", axis: 0 }, [px(V(0, 1.5, 0), view)], pose(), view);
-    const next = g.update([px(V(0, 1.2, 0), view)]);
+  it("axis + 1 finger rolls: dragging down tips the top toward the viewer", () => {
+    const g = startPlaneGesture({ kind: "axis", axis: 0 }, [px(V(1, 0.5, 0), view)], pose(), view);
+    const start = px(V(1, 0.5, 0), view);
+    const next = g.update([start.clone().add(new THREE.Vector2(0, 40))]);
     const y = V(0, 1, 0).applyQuaternion(next.quaternion);
     expect(y.z).toBeGreaterThan(0.1);
+    expect(next.position.length()).toBeCloseTo(0, 6);
+    // and dragging up tips it away
+    const back = g.update([start.clone().add(new THREE.Vector2(0, -40))]);
+    expect(V(0, 1, 0).applyQuaternion(back.quaternion).z).toBeLessThan(-0.1);
+  });
+
+  it("axis + 1 finger ignores movement along the axis", () => {
+    const start = px(V(1, 0.5, 0), view);
+    const g = startPlaneGesture({ kind: "axis", axis: 0 }, [start], pose(), view);
+    const next = g.update([start.clone().add(new THREE.Vector2(80, 0))]);
+    expect(next.quaternion.angleTo(new THREE.Quaternion())).toBeCloseTo(0, 6);
+  });
+
+  it("axis + 1 finger: about one radian per plane half-width dragged", () => {
+    const start = px(V(0, 0, 0), view);
+    const g = startPlaneGesture({ kind: "axis", axis: 1 }, [start], pose(), view);
+    // the facing side of a vertical wheel moves sideways
+    const next = g.update([px(V(2.5, 0, 0), view)]);
+    // (a bit under 1: the facing side is nearer the camera, so moves more px)
+    const angle = next.quaternion.angleTo(new THREE.Quaternion());
+    expect(angle).toBeGreaterThan(0.6);
+    expect(angle).toBeLessThan(1.1);
+    // dragging right turns the face to the right (normal gains +x)
+    expect(planeNormal(next.quaternion).x).toBeGreaterThan(0.5);
+  });
+
+  it("axis + 1 finger pointing at the viewer turns like a knob", () => {
+    const end = new THREE.Quaternion().setFromAxisAngle(V(0, 1, 0), Math.PI / 2); // local X → -Z
+    const start = { position: new THREE.Vector3(), quaternion: end };
+    const g = startPlaneGesture({ kind: "axis", axis: 0 }, [px(V(1, 0, 0), view)], start, view);
+    const next = g.update([px(V(0, 1, 0), view)]);
+    expect(next.quaternion.angleTo(end)).toBeCloseTo(Math.PI / 2, 1);
   });
 
   it("centre + 1 finger orbits about the centre without moving it", () => {

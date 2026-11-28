@@ -10,7 +10,7 @@ export type { HoldTarget };
  *
  * | hold   | 1 finger                    | 2 fingers                        |
  * |--------|-----------------------------|----------------------------------|
- * | axis   | rotate about the axis       | slide along the axis             |
+ * | axis   | roll about the axis         | slide along the axis             |
  * | bezel  | slide within the plane      | slide + spin within the plane    |
  * | centre | orbit about the centre      | orbit + spin about the view axis |
  *
@@ -35,13 +35,8 @@ export interface GestureView {
   size: THREE.Vector2;
 }
 
-/** Rotation drag: how far the touched point may swing per update (rad). */
-const ROTATE_SEARCH = 0.5;
-const ROTATE_STEP = 0.005;
-/** Below this distance from the axis the touched point is too close to
- *  steer by; a point this far out along the other axis is used instead. */
-const MIN_LEVER = 0.4;
-const FALLBACK_LEVER = 1.5;
+/** Axis rotation: radius of the virtual wheel (the plane's half-width). */
+const ROLL_RADIUS = 2.5;
 
 export function startPlaneGesture(
   hold: HoldTarget,
@@ -118,16 +113,18 @@ function planeOf(pose: PlanePose): THREE.Plane {
   return new THREE.Plane().setFromNormalAndCoplanarPoint(planeNormal(pose.quaternion), pose.position);
 }
 
-/** Hold axis + 1 finger: the plane turns about the held axis so the point
- *  first touched stays under the finger. Searched near the last angle, so
- *  it can't jump to the mirror solution when the turn is seen edge-on. */
+/** Hold axis + 1 finger: the plane turns about the held axis like a
+ * scroll wheel or a rolling log: the side facing the viewer moves the way
+ * the finger moves, and dragging the plane's half-width turns it about a
+ * radian. When the axis points at the viewer there is no side to roll, so
+ * the finger turns it as a knob around the centre (`DofDrag`) instead. */
 class AxisRotate implements PlaneGesture {
   private readonly axis: THREE.Vector3;
-  private readonly foot: THREE.Vector3;
-  private readonly u: THREE.Vector3;
-  private readonly v: THREE.Vector3;
-  private readonly lever: number;
-  private angle = 0;
+  private readonly startPx: THREE.Vector2;
+  /** Screen direction the facing side moves for a positive turn, in px per
+   *  radian (scroll mode). */
+  private readonly pxPerRadian?: THREE.Vector2;
+  private readonly knob?: DofDrag;
 
   constructor(
     axisIndex: 0 | 1,
@@ -136,43 +133,37 @@ class AxisRotate implements PlaneGesture {
     private readonly view: GestureView,
   ) {
     this.axis = axisDirection(start.quaternion, axisIndex);
+    this.startPx = fingerPx.clone();
     const center = start.position;
-    const touched = hitPlane(fingerPx, planeOf(start), view) ?? center.clone();
-    const along = touched.clone().sub(center).dot(this.axis);
-    this.foot = center.clone().addScaledVector(this.axis, along);
-    const offset = touched.clone().sub(this.foot);
-    if (offset.length() >= MIN_LEVER) {
-      this.lever = offset.length();
-      this.u = offset.normalize();
+    const cameraPos = new THREE.Vector3().setFromMatrixPosition(view.camera.matrixWorld);
+    const toViewer = cameraPos.sub(center);
+    const facing = toViewer.clone().addScaledVector(this.axis, -toViewer.dot(this.axis));
+    if (facing.length() > 0.2 * toViewer.length()) {
+      facing.normalize();
+      // the facing point of a wheel of the plane's half-width, and where a
+      // small positive turn takes it
+      const front = center.clone().addScaledVector(facing, ROLL_RADIUS);
+      const tangent = new THREE.Vector3().crossVectors(this.axis, facing);
+      const step = 0.01;
+      const ahead = front.clone().addScaledVector(tangent, ROLL_RADIUS * step);
+      this.pxPerRadian = toPx(ahead, view).px.sub(toPx(front, view).px).divideScalar(step);
     } else {
-      const other = axisDirection(start.quaternion, axisIndex === 0 ? 1 : 0);
-      if (offset.dot(other) < 0) other.negate();
-      this.lever = FALLBACK_LEVER;
-      this.u = other;
+      this.knob = new DofDrag("rotate", center.clone(), this.axis.clone(), view.camera, view.size);
+      this.knob.begin(rayAt(fingerPx, view), fingerPx);
     }
-    this.v = new THREE.Vector3().crossVectors(this.axis, this.u);
-  }
-
-  private pointAt(angle: number): THREE.Vector3 {
-    return this.foot
-      .clone()
-      .addScaledVector(this.u, this.lever * Math.cos(angle))
-      .addScaledVector(this.v, this.lever * Math.sin(angle));
   }
 
   update(fingersPx: THREE.Vector2[]): PlanePose {
     const finger = fingersPx[0];
-    let best = { angle: this.angle, distance: Infinity, depth: Infinity };
-    for (let a = this.angle - ROTATE_SEARCH; a <= this.angle + ROTATE_SEARCH; a += ROTATE_STEP) {
-      const { px, depth } = toPx(this.pointAt(a), this.view);
-      const distance = px.distanceTo(finger);
-      // near-ties (seen edge-on): the side swinging toward the viewer
-      if (distance < best.distance - 0.5 || (distance < best.distance + 0.5 && depth < best.depth)) {
-        best = { angle: a, distance, depth };
-      }
+    let angle = 0;
+    if (this.pxPerRadian) {
+      const rate = this.pxPerRadian.lengthSq();
+      const moved = finger.clone().sub(this.startPx);
+      angle = rate > 1e-6 ? moved.dot(this.pxPerRadian) / rate : 0;
+    } else if (this.knob) {
+      angle = this.knob.update(rayAt(finger, this.view), finger);
     }
-    this.angle = best.angle;
-    const turn = new THREE.Quaternion().setFromAxisAngle(this.axis, this.angle);
+    const turn = new THREE.Quaternion().setFromAxisAngle(this.axis, angle);
     return {
       position: this.start.position.clone(),
       quaternion: turn.multiply(this.start.quaternion),

@@ -21,7 +21,7 @@ interface Finger {
  *
  * A hold starts only when the touch is the only finger down and lands on a
  * handle. A quick tap on a handle without dragging is handed back via
- * `onTap` (it may be meant for an anchor under the handle).
+ * `onTap` (it may be meant for removing an anchor on the handle).
  */
 export class PlaneManipulator {
   /** Whether a touch may start a hold now (manipulate mode, widget shown). */

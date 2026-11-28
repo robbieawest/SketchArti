@@ -133,6 +133,13 @@ export class CanvasSurface {
     this.viewport.invalidate();
   }
 
+  /** Tint the face pink while a touch handle is held (Fig. 6), so the
+   *  feedback shows even where the finger covers the handle. */
+  setTint(on: boolean): void {
+    (this.mesh.material as THREE.MeshToonMaterial).color.setHex(on ? 0xffb8b8 : 0xe6edf5);
+    this.viewport.invalidate();
+  }
+
   /** Return the surface to the origin with no rotation and unit scale. */
   resetTransform(): void {
     this.mesh.position.set(0, 0, 0);

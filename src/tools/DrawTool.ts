@@ -96,7 +96,9 @@ export class DrawTool {
     if (this.widget && !this.manipulator) {
       const manipulator = new PlaneManipulator(this.viewport, this.surface, this.widget);
       manipulator.enabled = () => this.fingerMode === "manipulate" && !!this.widget?.active;
-      manipulator.onTap = (event) => this.anchorTap(event);
+      // a tap on a handle may remove an anchor sitting on it, but never adds
+      // one: that would move the plane the user was reaching for
+      manipulator.onTap = (event) => this.anchorTap(event, false);
       manipulator.onMoved = (hold, fingers) => this.onPlaneMoved?.(hold, fingers);
       this.manipulator = manipulator;
     }
@@ -191,9 +193,9 @@ export class DrawTool {
     this.viewport.invalidate();
   };
 
-  /** A manipulate-mode tap: remove the anchor under it, else anchor on the
-   *  stroke under it, else on a grid line. */
-  private anchorTap(event: PointerEvent): void {
+  /** A manipulate-mode tap: remove the anchor under it, else (if `add`)
+   *  anchor on the stroke under it, else on a grid line. */
+  private anchorTap(event: PointerEvent, add = true): void {
     const widget = this.widget;
     if (!widget || !this.surface.mesh.visible) return;
     const rect = this.viewport.renderer.domElement.getBoundingClientRect();
@@ -208,6 +210,7 @@ export class DrawTool {
       this.onAnchorTap?.("remove", widget.anchorCount);
       return;
     }
+    if (!add) return;
     const strokes = collectPickables(this.viewport, this.doc, this.strokeRenderer);
     const hit =
       pickStrokeAnchor(screen, size, camera, strokes) ?? pickGridAnchor(screen, size, camera);
