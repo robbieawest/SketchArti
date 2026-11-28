@@ -127,8 +127,19 @@ export class JointTool {
     dom.removeEventListener("pointerup", this.onPointerUp);
     dom.removeEventListener("pointercancel", this.onPointerUp);
     window.removeEventListener("keydown", this.onKeyDown);
+    this.pointersDown.clear();
     this.deselect();
   }
+
+  /** Touch rigging: the joint is set with the sketch plane's handles
+   *  (`TouchRigTool`), so the pivot gizmo and axis guide stay hidden. */
+  setPlaneRigging(on: boolean): void {
+    if (this.planeRigging === on) return;
+    this.planeRigging = on;
+    this.rebuildGizmo();
+  }
+
+  private planeRigging = false;
 
   suppressGizmo(on: boolean): void {
     if (!this.controls) return;
@@ -229,8 +240,17 @@ export class JointTool {
   // --- pointer: click = edit, drag part→part = create ---
 
   private pointerDownEmpty = false;
+  /** Pointers down on the canvas; a second one (a pinch) or a drag makes
+   *  an empty-space press a camera gesture, not a deselecting click. */
+  private readonly pointersDown = new Set<number>();
+  private emptyPressIsClick = false;
 
   private onPointerDown = (event: PointerEvent): void => {
+    // a primary pointer means nothing else is down (also drops ids whose
+    // pointerup landed outside the canvas)
+    if (event.isPrimary) this.pointersDown.clear();
+    this.pointersDown.add(event.pointerId);
+    if (this.pointersDown.size > 1) this.emptyPressIsClick = false;
     if (event.button !== 0 || this.viewport.cameraOwnsPointer) return;
     if (this.armedDof && this.jointId) {
       this.beginDemo(event);
@@ -244,6 +264,7 @@ export class JointTool {
     this.connectMoved = false;
     if (!partId) {
       this.pointerDownEmpty = true;
+      this.emptyPressIsClick = this.pointersDown.size === 1;
       return;
     }
     this.pointerDownEmpty = false;
@@ -256,6 +277,13 @@ export class JointTool {
     if (this.demo) {
       this.updateDemo(event);
       return;
+    }
+    if (
+      this.pointerDownEmpty &&
+      event.pointerType !== "mouse" && // the mouse never drives the camera with left
+      Math.hypot(event.clientX - this.downPos.x, event.clientY - this.downPos.y) > 5
+    ) {
+      this.emptyPressIsClick = false; // orbiting / panning (touch)
     }
     if (!this.connectParent) return;
     if (
@@ -276,6 +304,7 @@ export class JointTool {
   };
 
   private onPointerUp = (event: PointerEvent): void => {
+    this.pointersDown.delete(event.pointerId);
     if (this.demo) {
       this.demo = null;
       this.viewport.renderer.domElement.releasePointerCapture?.(event.pointerId);
@@ -283,9 +312,11 @@ export class JointTool {
       return;
     }
     if (this.pointerDownEmpty) {
+      // a plain click on empty space clears the selection; lift the last
+      // finger of a camera gesture first
+      if (this.pointersDown.size > 0) return;
       this.pointerDownEmpty = false;
-      // a plain click on empty space clears the selection
-      if (!this.dragging) this.deselect();
+      if (this.emptyPressIsClick && !this.dragging) this.deselect();
       return;
     }
     if (!this.connectParent) return;
@@ -429,7 +460,7 @@ export class JointTool {
 
   private buildGizmo(): void {
     const joint = this.jointId ? this.doc.getJoint(this.jointId) : undefined;
-    if (!joint) return;
+    if (!joint || this.planeRigging) return;
 
     this.proxy = new THREE.Group();
     // while exploded, show the axis where the child currently sits

@@ -1,8 +1,8 @@
 import * as THREE from "three";
 import { DofDrag } from "./dofDrag";
-import type { HoldTarget } from "../engine/SketchPlaneWidget";
+import type { AxisIndex, HoldTarget } from "../engine/SketchPlaneWidget";
 
-export type { HoldTarget };
+export type { AxisIndex, HoldTarget };
 
 /**
  * Sketch plane manipulation gestures (Lee, Kim & Bae 2022, Fig. 6): one
@@ -66,9 +66,12 @@ export function startPlaneGesture(
   }
 }
 
-/** World direction of the plane's local X (axis 0) or Y (axis 1). */
-export function axisDirection(quaternion: THREE.Quaternion, axis: 0 | 1): THREE.Vector3 {
-  return new THREE.Vector3(axis === 0 ? 1 : 0, axis === 1 ? 1 : 0, 0).applyQuaternion(quaternion);
+/** World direction of the plane's local X (axis 0), Y (axis 1) or normal
+ *  (axis 2). */
+export function axisDirection(quaternion: THREE.Quaternion, axis: AxisIndex): THREE.Vector3 {
+  return new THREE.Vector3(axis === 0 ? 1 : 0, axis === 1 ? 1 : 0, axis === 2 ? 1 : 0).applyQuaternion(
+    quaternion,
+  );
 }
 
 export function planeNormal(quaternion: THREE.Quaternion): THREE.Vector3 {
@@ -176,7 +179,7 @@ class AxisRotate implements PlaneGesture {
   private readonly roll: RollDrag;
 
   constructor(
-    axisIndex: 0 | 1,
+    axisIndex: AxisIndex,
     fingerPx: THREE.Vector2,
     private readonly start: PlanePose,
     view: GestureView,
@@ -201,7 +204,7 @@ class AxisSlide implements PlaneGesture {
   private readonly drag: DofDrag;
 
   constructor(
-    axisIndex: 0 | 1,
+    axisIndex: AxisIndex,
     fingersPx: THREE.Vector2[],
     private readonly start: PlanePose,
     private readonly view: GestureView,

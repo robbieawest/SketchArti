@@ -11,9 +11,12 @@ import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 
+/** A widget axis: the plane's local X (0), Y (1) or normal Z (2). */
+export type AxisIndex = 0 | 1 | 2;
+
 /** A widget handle a finger can hold (Fig. 6). */
 export type HoldTarget =
-  | { kind: "axis"; axis: 0 | 1 }
+  | { kind: "axis"; axis: AxisIndex }
   | { kind: "bezel" }
   | { kind: "center" };
 
@@ -24,9 +27,20 @@ const BEZEL_HALF = 3;
 const AXIS_HALF = 4.5;
 const ANCHOR_COLOR = 0xe0322b;
 const HELD_COLOR = 0xe0322b;
-/** Two clearly different axis colours (avoiding the orange/purple
- *  selection hues and the red of anchors / held handles). */
-const AXIS_COLORS = [0x2f6fd0, 0x23996a] as const;
+/** Three clearly different axis colours (avoiding the orange/purple
+ *  selection hues and the red of anchors / held handles): X blue, Y green,
+ *  normal gold. */
+const AXIS_COLORS = [0x2f6fd0, 0x23996a, 0xc9930a] as const;
+const AXES = [0, 1, 2] as const;
+
+/** Local end point of an axis (the other end is its negation). */
+function axisEnd(axis: AxisIndex): THREE.Vector3 {
+  return new THREE.Vector3(
+    axis === 0 ? AXIS_HALF : 0,
+    axis === 1 ? AXIS_HALF : 0,
+    axis === 2 ? AXIS_HALF : 0,
+  );
+}
 const BEZEL_COLOR = 0x6a7d92;
 const BEZEL_EDGE_COLOR = 0x4b5a6b;
 const CENTER_COLOR = 0x2b3038;
@@ -61,8 +75,8 @@ export class SketchPlaneWidget {
   private readonly handles = new THREE.Group();
   private readonly bezel: THREE.Mesh;
   private readonly bezelEdges: LineSegments2;
-  private readonly axisLines: [LineSegments2, LineSegments2];
-  private readonly axisKnobs: [THREE.Points, THREE.Points];
+  private readonly axisLines: LineSegments2[];
+  private readonly axisKnobs: THREE.Points[];
   private readonly center: THREE.Points;
   private readonly centerRing: THREE.Points;
   private readonly anchorPoints: THREE.Points;
@@ -119,10 +133,13 @@ export class SketchPlaneWidget {
     );
     this.bezelEdges.renderOrder = 6;
 
-    this.axisLines = [
-      this.fatLine([-AXIS_HALF, 0, 0, AXIS_HALF, 0, 0], AXIS_COLORS[0], AXIS_WIDTH),
-      this.fatLine([0, -AXIS_HALF, 0, 0, AXIS_HALF, 0], AXIS_COLORS[1], AXIS_WIDTH),
-    ];
+    const axisSegment = (axis: AxisIndex) => {
+      const end = axisEnd(axis);
+      return [-end.x, -end.y, -end.z, end.x, end.y, end.z];
+    };
+    this.axisLines = AXES.map((axis) =>
+      this.fatLine(axisSegment(axis), AXIS_COLORS[axis], AXIS_WIDTH),
+    );
     this.axisLines.forEach((line) => (line.renderOrder = 7));
 
     // knobs at both ends of each axis: something obvious to hold
@@ -137,10 +154,7 @@ export class SketchPlaneWidget {
       p.renderOrder = 9;
       return p;
     };
-    this.axisKnobs = [
-      points([-AXIS_HALF, 0, 0, AXIS_HALF, 0, 0], AXIS_COLORS[0], KNOB_SIZE),
-      points([0, -AXIS_HALF, 0, 0, AXIS_HALF, 0], AXIS_COLORS[1], KNOB_SIZE),
-    ];
+    this.axisKnobs = AXES.map((axis) => points(axisSegment(axis), AXIS_COLORS[axis], KNOB_SIZE));
 
     this.center = points([0, 0, 0], CENTER_COLOR, CENTER_SIZE);
     this.center.renderOrder = 10;
@@ -216,7 +230,8 @@ export class SketchPlaneWidget {
 
   /**
    * The handle under a touch at `screen` (CSS px in a canvas of `size`):
-   * the centre first, then the nearer axis, then the bezel band.
+   * the centre first, then the nearest axis, then the bezel band. The
+ * normal axis seen end-on shrinks toward the centre, which wins there.
    */
   handleAt(screen: THREE.Vector2, size: THREE.Vector2): HoldTarget | undefined {
     if (!this.active) return undefined;
@@ -232,9 +247,9 @@ export class SketchPlaneWidget {
     const c = toPx(new THREE.Vector3());
     if (c && c.distanceTo(screen) <= CENTER_TOLERANCE_PX) return { kind: "center" };
 
-    let best: { axis: 0 | 1; distance: number } | undefined;
-    for (const axis of [0, 1] as const) {
-      const dir = new THREE.Vector3(axis === 0 ? AXIS_HALF : 0, axis === 1 ? AXIS_HALF : 0, 0);
+    let best: { axis: AxisIndex; distance: number } | undefined;
+    for (const axis of AXES) {
+      const dir = axisEnd(axis);
       const a = toPx(dir.clone().negate());
       const b = toPx(dir);
       if (!a || !b) continue;
@@ -275,10 +290,10 @@ export class SketchPlaneWidget {
     this.axisLines.forEach((line, i) => {
       const held = hold?.kind === "axis" && hold.axis === i;
       const material = line.material as LineMaterial;
-      material.color.setHex(held ? HELD_COLOR : AXIS_COLORS[i]);
+      material.color.setHex(held ? HELD_COLOR : AXIS_COLORS[i as AxisIndex]);
       material.linewidth = (held ? AXIS_HELD_WIDTH : AXIS_WIDTH) * window.devicePixelRatio;
       (this.axisKnobs[i].material as THREE.PointsMaterial).color.setHex(
-        held ? HELD_COLOR : AXIS_COLORS[i],
+        held ? HELD_COLOR : AXIS_COLORS[i as AxisIndex],
       );
     });
 

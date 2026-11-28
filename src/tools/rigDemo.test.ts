@@ -77,6 +77,19 @@ describe("RigSession", () => {
     expect(session.result()!.ranges.translation![1]).toBeCloseTo(1, 3);
   });
 
+  it("hinge about the normal axis (seen end-on: turned like a knob)", () => {
+    const session = new RigSession("hinge", plane(), { kind: "axis", axis: 2 });
+    const start = px(new THREE.Vector3(1, 1, 0), view);
+    const drag = session.beginDrag([start], view);
+    // a quarter turn counterclockwise on screen around the plane centre
+    drag.update([px(new THREE.Vector3(0.7, 1.7, 0), view)]);
+    const values = drag.update([px(new THREE.Vector3(0, 2, 0), view)]);
+    expect(values.twist).toBeGreaterThan(0.5);
+    const result = session.result()!;
+    expect(result.axis).toEqual({ x: 0, y: 0, z: 1 });
+    expect(result.pivot).toEqual({ x: 0, y: 1, z: 0 });
+  });
+
   it("nothing moved: nothing to commit", () => {
     const session = new RigSession("hinge", plane(), { kind: "axis", axis: 0 });
     expect(session.result()).toBeUndefined();

@@ -181,7 +181,7 @@
             </div>
           </template>
 
-          <template v-else-if="activeTool === 'joint' && editingJointId && !armedDof">
+          <template v-else-if="activeTool === 'joint' && editingJointId && !armedDof && !touchUi">
             <div class="group">
               <span class="caption">Axis</span>
               <button
@@ -268,6 +268,7 @@
       :selected-joint-id="selectedJointId"
       :editing-joint-id="editingJointId"
       :armed-dof="armedDof"
+      :plane-rigging="touchUi"
       :mirror="mirrorRange"
       :active-part-id="activePartId"
       :stroke-counts="strokeCounts"
@@ -864,6 +865,7 @@ function syncPlaneAndRig(): void {
   surface?.setVisible((tool === "draw" || rigging) && canvasVisible.value);
   touchRig?.detach();
   if (rigging) touchRig?.attach();
+  jointTool?.setPlaneRigging(touchUi.value);
 }
 
 /** A short-lived hint (e.g. why a rigging drag did nothing). */

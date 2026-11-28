@@ -94,7 +94,7 @@
 
         <!-- Articulations -->
         <template v-else>
-          <div v-if="selectedJointId" class="axis-guide-key">
+          <div v-if="selectedJointId && !planeRigging" class="axis-guide-key">
             <span class="axis-arrow">↗</span> Joint axis
             <span class="pivot-dot">●</span> Pivot
           </div>
@@ -185,6 +185,8 @@ const props = defineProps<{
   selectedJointId: string | null;
   editingJointId: string | null;
   armedDof: JointDofName | null;
+  /** Touch: joints are rigged with the sketch plane, no axis guide shown. */
+  planeRigging?: boolean;
   mirror: boolean;
   activePartId: string | null;
   strokeCounts: Record<string, number>;
