@@ -1,31 +1,17 @@
 import * as THREE from "three";
 import type { SketchDocument } from "../core/SketchDocument";
-import type { UndoStack } from "../core/undo";
-import { resetArticulationCommand, updateJointCommand } from "../core/undo";
-import { atRest, computePartDeltas, partsInSubtree } from "../core/articulation";
-import {
-  applyRigidToTransform,
-  identityRigid,
-  rigidInvert,
-  rigidMultiply,
-} from "../core/rigid";
-import {
-  JOINT_DOF_NAMES,
-  cloneJoint,
-  cloneTransform,
-  jointPosed,
-  lockedDofs,
-  type Joint,
-  type Transform,
-} from "../core/types";
+import type { Vec3 } from "../core/types";
 import type { Viewport } from "../engine/Viewport";
 import type { CanvasSurface } from "../engine/CanvasSurface";
 import type { HoldTarget, SketchPlaneWidget } from "../engine/SketchPlaneWidget";
 import type { StrokeRenderer } from "../engine/StrokeRenderer";
-import { MARK_TOLERANCE_PX, pickStrokeOnScreen } from "../engine/picking";
+import { collectPickables, MARK_TOLERANCE_PX } from "../engine/picking";
+import { pickStrokeAnchor } from "../engine/anchorPicking";
 import { PlaneManipulator, type HoldDrag } from "./PlaneManipulator";
-import { RigSession, rigKindFor, type DofValues, type RigKind } from "./rigDemo";
+import { RIG_DOFS, SLIDE_LOCK_PX, rigKindFor, type RigKind } from "./rigDemo";
+import { axisDirection, hitPlane, planeNormal, planeOf } from "./planeGestures";
 import { TapDetector, anchorTap, type AnchorTapResult } from "./anchorTap";
+import type { JointTool } from "./JointTool";
 
 /** "manipulate": holds move the plane and taps anchor it, sketches can't
  *  be touched; "rig": the plane stays put and holds rig parts. */
@@ -35,54 +21,51 @@ export type RigTouchMode = "manipulate" | "rig";
 export type RigRefusal = "exploded" | "no-parent" | "curved-slider";
 
 /**
- * Touch rigging in the Rigging tab (paper §3.5; TOUCH_MODE.md): hold a sketch
- * plane handle, then drag a part, as often as you like. The part moves live
- * and snaps back each time the finger lifts; letting go of the handle turns
- * the demonstration into the joint that drives that part (type and frame
- * from the handle and the plane, range from the drags) in one undo step.
+ * Touch rigging in the Rigging tab (paper §3.5; TOUCH_MODE.md): hold a
+ * sketch plane handle, then drag a part, as often as you like. The plane
+ * only supplies the joint's frame (pivot = its centre, axis = the held
+ * handle's); the demonstration itself is the Rigging tool's own
+ * (`JointTool.rigBegin`/`rigDrag*`): the same drag that keeps the part
+ * under the finger, the same red range fills, a range committed per drag.
+ *
  * Two modes (`RigTouchMode`), never mixed: in "manipulate" holds only move
  * the plane and taps anchor it on strokes or grid lines (as in Draw →
  * Manipulate), so it can be put exactly on a hinge; in "rig" the plane
  * stays put and only drags on parts do anything.
  *
- * The part needs a parent already (connect them with the Rigging tab's drag
- * from parent part to child part).
+ * The part needs a parent already (Rig mode: drag from the parent part to
+ * the child).
  */
 export class TouchRigTool {
   private readonly manipulator: PlaneManipulator;
-  private session?: {
-    rig: RigSession;
-    joint: Joint;
-    /** Transforms of the child's whole subtree at rest. */
-    baseline: Map<string, Transform>;
-  };
+  private readonly taps: TapDetector;
+  /** A bezel slide's direction, once the hold's first drag has shown it. */
+  private slideAxis?: THREE.Vector3;
+  /** What this hold has demonstrated, for `onRigged`. */
+  private rigged?: { kind: RigKind; jointId: string };
 
+  /** Set while detached (the editor re-attaches on change). */
+  mode: RigTouchMode = "manipulate";
   onRigged?: (kind: RigKind, jointId: string) => void;
   onRefused?: (reason: RigRefusal) => void;
   onAnchorTap?: (result: AnchorTapResult) => void;
-  /** Set while detached (the editor re-attaches on change). */
-  mode: RigTouchMode = "manipulate";
-  private readonly taps: TapDetector;
 
   constructor(
     private readonly viewport: Viewport,
     private readonly surface: CanvasSurface,
-    widget: SketchPlaneWidget,
+    private readonly widget: SketchPlaneWidget,
     private readonly doc: SketchDocument,
-    private readonly undo: UndoStack,
     private readonly strokeRenderer: StrokeRenderer,
+    private readonly jointTool: JointTool,
   ) {
     this.manipulator = new PlaneManipulator(viewport, surface, widget);
     this.manipulator.enabled = () => widget.active;
     this.manipulator.dragOverride = (hold, landings, now) => this.rigDrag(hold, landings, now);
-    this.manipulator.onHoldEnd = () => this.commit();
+    this.manipulator.onHoldEnd = () => this.holdEnded();
     // a tap on a handle may remove an anchor on it, never add one
     this.manipulator.onTap = (event) => this.tapAnchor(event, false);
     this.taps = new TapDetector((event) => this.tapAnchor(event, true));
-    this.widget = widget;
   }
-
-  private readonly widget: SketchPlaneWidget;
 
   attach(): void {
     this.manipulator.attach();
@@ -94,7 +77,7 @@ export class TouchRigTool {
   }
 
   detach(): void {
-    this.manipulator.detach(); // ends any hold, which commits
+    this.manipulator.detach(); // ends any hold
     const dom = this.viewport.renderer.domElement;
     dom.removeEventListener("pointerdown", this.onPointerDown);
     dom.removeEventListener("pointermove", this.onPointerMove);
@@ -114,6 +97,19 @@ export class TouchRigTool {
     if (result) this.onAnchorTap?.(result);
   }
 
+  private holdEnded(): void {
+    const rigged = this.rigged;
+    this.rigged = undefined;
+    this.slideAxis = undefined;
+    if (this.jointTool.rigEnd() && rigged) this.onRigged?.(rigged.kind, rigged.jointId);
+  }
+
+  private view() {
+    this.viewport.camera.updateMatrixWorld();
+    const rect = this.viewport.renderer.domElement.getBoundingClientRect();
+    return { camera: this.viewport.camera, size: new THREE.Vector2(rect.width, rect.height) };
+  }
+
   private rigDrag(
     hold: HoldTarget,
     landings: THREE.Vector2[],
@@ -122,17 +118,17 @@ export class TouchRigTool {
     if (this.mode === "manipulate") return undefined; // move the plane
     // rig mode: the plane stays put; only a drag on a part does anything
     const idle: HoldDrag = { update: () => {}, end: () => {} };
-    const strokeId = pickStrokeOnScreen(
+    const view = this.view();
+    const hit = pickStrokeAnchor(
       landings[0],
-      this.viewport,
-      this.doc,
-      this.strokeRenderer,
+      view.size,
+      view.camera,
+      collectPickables(this.viewport, this.doc, this.strokeRenderer),
       MARK_TOLERANCE_PX.touch,
     );
-    const partId = strokeId ? this.doc.getStroke(strokeId)?.partId : undefined;
+    const partId = hit?.strokeId ? this.doc.getStroke(hit.strokeId)?.partId : undefined;
     if (!partId) return idle;
 
-    // from here on the drag is about the part; refusals do nothing at all
     if (this.doc.exploded) {
       this.onRefused?.("exploded");
       return idle;
@@ -148,89 +144,52 @@ export class TouchRigTool {
       return idle;
     }
 
-    if (!this.session || this.session.joint.id !== driver.id || this.session.rig.kind !== kind) {
-      this.commit(); // a different joint or type: keep what was shown so far
-      this.startSession(driver, kind, hold);
-    }
-    const session = this.session!;
-    this.viewport.camera.updateMatrixWorld();
-    const rect = this.viewport.renderer.domElement.getBoundingClientRect();
-    const drag = session.rig.beginDrag(now, {
-      camera: this.viewport.camera,
-      size: new THREE.Vector2(rect.width, rect.height),
-    });
-    return {
-      update: (fingers) => this.show(drag.update(fingers)),
-      end: () => this.show({}), // snap back to rest
-    };
-  }
-
-  private startSession(joint: Joint, kind: RigKind, hold: HoldTarget): void {
-    // rigging works at the rest pose, like the Joint tool
-    if (this.doc.allJoints().some(jointPosed)) {
-      this.undo.push(resetArticulationCommand(this.doc));
-    }
     const mesh = this.surface.mesh;
-    const rig = new RigSession(
-      kind,
-      { position: mesh.position.clone(), quaternion: mesh.quaternion.clone() },
-      hold,
-    );
-    const baseline = new Map<string, Transform>();
-    for (const partId of partsInSubtree(this.doc.allJoints(), joint.childPartId)) {
-      for (const stroke of this.doc.strokesInPart(partId)) {
-        baseline.set(stroke.id, cloneTransform(stroke.transform));
-      }
-    }
-    this.session = { rig, joint: cloneJoint(joint), baseline };
-  }
-
-  /** Move the child subtree as the demonstrated joint would at `values`
-   *  (`{}` = rest). The stored joint isn't touched until commit. */
-  private show(values: DofValues): void {
-    const session = this.session;
-    if (!session) return;
-    const axis = session.rig.jointAxis;
-    const trial: Joint = {
-      ...cloneJoint(session.joint),
-      pivot: { x: session.rig.pivot.x, y: session.rig.pivot.y, z: session.rig.pivot.z },
-      ...(axis && { axis: { x: axis.x, y: axis.y, z: axis.z } }),
+    const pivot = mesh.position.clone();
+    const grab = new THREE.Vector3(hit!.point.x, hit!.point.y, hit!.point.z);
+    const begin = (axis: THREE.Vector3, fingers: THREE.Vector2[]) => {
+      this.jointTool.rigBegin(driver.id, vec(pivot), vec(axis.normalize()), RIG_DOFS[kind]);
+      this.jointTool.rigDragBegin(fingers, grab);
+      this.rigged = { kind, jointId: driver.id };
     };
-    const joints = this.doc.allJoints().map((j) => (j.id === trial.id ? trial : j));
-    const deltas = computePartDeltas(joints, (j, dof) =>
-      j.id === trial.id ? (values[dof] ?? 0) : 0,
-    );
-    const rest = computePartDeltas(joints, atRest);
-    for (const [strokeId, transform] of session.baseline) {
-      const stroke = this.doc.getStroke(strokeId);
-      if (!stroke?.partId) continue;
-      const patch = rigidMultiply(
-        deltas.get(stroke.partId) ?? identityRigid(),
-        rigidInvert(rest.get(stroke.partId) ?? identityRigid()),
-      );
-      this.doc.setStrokeTransform(strokeId, applyRigidToTransform(patch, transform));
-    }
-    this.viewport.invalidate();
-  }
 
-  /** Turn the session's demonstration into the joint (one undo step). */
-  private commit(): void {
-    const session = this.session;
-    this.session = undefined;
-    if (!session) return;
-    // the part is already back at rest (each drag's end snaps it back)
-    const result = session.rig.result();
-    const current = this.doc.getJoint(session.joint.id);
-    if (!result || !current) return;
-    const after = cloneJoint(current);
-    after.pivot = result.pivot;
-    after.axis = result.axis;
-    after.dofs = lockedDofs();
-    for (const dof of JOINT_DOF_NAMES) {
-      const range = result.ranges[dof];
-      if (range) after.dofs[dof].range = [...range];
+    if (kind === "planeSlide" && !this.slideAxis) {
+      // the slide's direction comes from the first drag of the hold; the
+      // demonstration starts from where the finger landed once it's known
+      const plane = planeOf({ position: mesh.position, quaternion: mesh.quaternion });
+      const from = hitPlane(landings[0], plane, view);
+      let started = false;
+      return {
+        update: (fingers) => {
+          if (!started) {
+            const to = from && hitPlane(fingers[0], plane, view);
+            if (!from || !to || fingers[0].distanceTo(landings[0]) < SLIDE_LOCK_PX) return;
+            const moved = to.sub(from);
+            if (moved.lengthSq() < 1e-12) return;
+            this.slideAxis = moved.normalize();
+            begin(this.slideAxis.clone(), landings);
+            started = true;
+          }
+          this.jointTool.rigDragUpdate(fingers);
+        },
+        end: () => this.jointTool.rigDragEnd(),
+      };
     }
-    this.undo.push(updateJointCommand(this.doc, cloneJoint(current), after, "Rig joint"));
-    this.onRigged?.(session.rig.kind, current.id);
+
+    const axis =
+      kind === "planeSlide"
+        ? this.slideAxis!.clone()
+        : kind === "ball"
+          ? planeNormal(mesh.quaternion)
+          : axisDirection(mesh.quaternion, hold.kind === "axis" ? hold.axis : 0);
+    begin(axis, now);
+    return {
+      update: (fingers) => this.jointTool.rigDragUpdate(fingers),
+      end: () => this.jointTool.rigDragEnd(),
+    };
   }
+}
+
+function vec(v: THREE.Vector3): Vec3 {
+  return { x: v.x, y: v.y, z: v.z };
 }

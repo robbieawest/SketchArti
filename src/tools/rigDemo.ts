@@ -1,35 +1,25 @@
 import * as THREE from "three";
-import type { JointDofName, Vec3 } from "../core/types";
+import type { JointDofName } from "../core/types";
 import { jointBasis } from "../core/articulation";
-import {
-  RollDrag,
-  SlideDrag,
-  TrackballDrag,
-  axisDirection,
-  hitPlane,
-  planeNormal,
-  planeOf,
-  type GestureView,
-  type HoldTarget,
-  type PlanePose,
-} from "./planeGestures";
+import { rayAt, type GestureView, type HoldTarget } from "./planeGestures";
 
 /**
  * Touch rigging with the sketch plane widget (Lee, Kim & Bae 2022, §3.5,
- * Figs. 10–13): hold a widget handle, drag a part repeatedly, and the
- * demonstrated motion becomes the joint. The plane fixes the joint frame;
- * the drags fix the range. See TOUCH_MODE.md.
+ * Figs. 10–13): which joint a held handle + finger count demonstrates. The
+ * plane gives the joint frame; the demonstration itself is the Rigging
+ * tool's own (`JointTool.rigBegin` / `rigDrag*`), the same drag and range
+ * fills as on the desktop. See TOUCH_MODE.md.
  *
  * | hold   | 1 finger                        | 2 fingers             |
  * |--------|---------------------------------|-----------------------|
  * | axis   | hinge about it (`twist`)        | slide along it        |
  * | bezel  | slide in the plane (direction   | (curved slider: none  |
  * |        | from the first drag)            |  in our joint model)  |
- * | centre | ball (`twist` + `swingU/V`)     | ball (with spin)      |
+ * | centre | ball (`swingU/V` + `twist`)     | ball                  |
  */
 export type RigKind = "hinge" | "axisSlide" | "planeSlide" | "ball";
 
-const RIG_DOFS: Record<RigKind, JointDofName[]> = {
+export const RIG_DOFS: Record<RigKind, JointDofName[]> = {
   hinge: ["twist"],
   axisSlide: ["translation"],
   planeSlide: ["translation"],
@@ -37,7 +27,7 @@ const RIG_DOFS: Record<RigKind, JointDofName[]> = {
 };
 
 /** A bezel slide's direction is taken once the finger has moved this far. */
-const SLIDE_LOCK_PX = 12;
+export const SLIDE_LOCK_PX = 12;
 
 export function rigKindFor(hold: HoldTarget, fingers: number): RigKind | undefined {
   switch (hold.kind) {
@@ -52,101 +42,37 @@ export function rigKindFor(hold: HoldTarget, fingers: number): RigKind | undefin
 
 export type DofValues = Partial<Record<JointDofName, number>>;
 
-export interface RigResult {
-  pivot: Vec3;
-  axis: Vec3;
-  /** Ranges of the demonstrated DoFs; every other DoF is locked. */
-  ranges: Partial<Record<JointDofName, [number, number]>>;
-}
-
 /**
- * One hold's demonstration. Each drag (`beginDrag`) starts from rest and
- * maps finger positions to DoF values; the session keeps the extremes
- * across drags, always including 0.
+ * A finger turning a part about a ball joint's pivot so that the point it
+ * grabbed stays under it (absolute, like the hinge's knob drag): the grab
+ * point lies on a sphere about the pivot, the finger's ray picks the new
+ * point on that sphere, and the shortest rotation between the two is the
+ * pose. Rays that miss the sphere use its silhouette point.
  */
-export class RigSession {
-  readonly pivot: THREE.Vector3;
-  /** Joint axis; for a bezel slide, set by the first drag. */
-  private axis?: THREE.Vector3;
-  private readonly min: DofValues = {};
-  private readonly max: DofValues = {};
+export class BallDrag {
+  private readonly from: THREE.Vector3;
+  private readonly sphere: THREE.Sphere;
 
   constructor(
-    readonly kind: RigKind,
-    private readonly plane: PlanePose,
-    hold: HoldTarget,
+    private readonly pivot: THREE.Vector3,
+    grab: THREE.Vector3,
+    private readonly axis: THREE.Vector3,
+    private readonly view: GestureView,
   ) {
-    this.pivot = plane.position.clone();
-    if (kind === "hinge" || kind === "axisSlide") {
-      this.axis = axisDirection(plane.quaternion, hold.kind === "axis" ? hold.axis : 0);
-    } else if (kind === "ball") {
-      this.axis = planeNormal(plane.quaternion);
-    }
+    const radius = Math.max(grab.distanceTo(pivot), 1e-3);
+    this.sphere = new THREE.Sphere(pivot.clone(), radius);
+    this.from = grab.clone().sub(pivot).normalize();
   }
 
-  get jointAxis(): THREE.Vector3 | undefined {
-    return this.axis?.clone();
-  }
-
-  beginDrag(fingersPx: THREE.Vector2[], view: GestureView): { update(fingersPx: THREE.Vector2[]): DofValues } {
-    const record = (values: DofValues): DofValues => {
-      for (const [dof, value] of Object.entries(values) as [JointDofName, number][]) {
-        this.min[dof] = Math.min(this.min[dof] ?? 0, value);
-        this.max[dof] = Math.max(this.max[dof] ?? 0, value);
-      }
-      return values;
-    };
-
-    switch (this.kind) {
-      case "hinge": {
-        const roll = new RollDrag(this.axis!, this.pivot, fingersPx[0], view);
-        return { update: (f) => record({ twist: roll.angle(f[0]) }) };
-      }
-      case "axisSlide": {
-        const slide = new SlideDrag(this.axis!, this.pivot, fingersPx, view);
-        return { update: (f) => record({ translation: slide.distance(f) }) };
-      }
-      case "planeSlide": {
-        const plane = planeOf(this.plane);
-        const startPx = fingersPx[0].clone();
-        const from = hitPlane(fingersPx[0], plane, view);
-        return {
-          update: (f) => {
-            const to = from && hitPlane(f[0], plane, view);
-            if (!from || !to) return {};
-            const moved = to.sub(from);
-            if (!this.axis) {
-              if (f[0].distanceTo(startPx) < SLIDE_LOCK_PX || moved.lengthSq() < 1e-12) return {};
-              this.axis = moved.clone().normalize();
-            }
-            return record({ translation: moved.dot(this.axis) });
-          },
-        };
-      }
-      case "ball": {
-        const ball = new TrackballDrag(this.pivot, fingersPx, view);
-        return { update: (f) => record(decomposeBall(ball.rotation(f), this.axis!)) };
-      }
-    }
-  }
-
-  /** The joint to commit, or undefined if nothing moved. */
-  result(): RigResult | undefined {
-    if (!this.axis) return undefined;
-    const ranges: RigResult["ranges"] = {};
-    let moved = false;
-    for (const dof of RIG_DOFS[this.kind]) {
-      const range: [number, number] = [this.min[dof] ?? 0, this.max[dof] ?? 0];
-      if (range[0] < 0 || range[1] > 0) moved = true;
-      ranges[dof] = range;
-    }
-    if (!moved) return undefined;
-    const a = this.axis.clone().normalize();
-    return {
-      pivot: { x: this.pivot.x, y: this.pivot.y, z: this.pivot.z },
-      axis: { x: a.x, y: a.y, z: a.z },
-      ranges,
-    };
+  values(fingerPx: THREE.Vector2): DofValues {
+    const ray = rayAt(fingerPx, this.view);
+    const hit =
+      ray.intersectSphere(this.sphere, new THREE.Vector3()) ??
+      ray.closestPointToPoint(this.pivot, new THREE.Vector3());
+    const to = hit.sub(this.pivot);
+    if (to.lengthSq() < 1e-12) return { twist: 0, swingU: 0, swingV: 0 };
+    const rotation = new THREE.Quaternion().setFromUnitVectors(this.from, to.normalize());
+    return decomposeBall(rotation, this.axis);
   }
 }
 

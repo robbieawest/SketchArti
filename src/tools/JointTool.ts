@@ -39,6 +39,7 @@ import { SNAP_LEVELS, type SnapLevel } from "../engine/CanvasSurface";
 import { MotionGuide } from "../engine/motionGuide";
 import { JointAxisGuide } from "../engine/JointAxisGuide";
 import { strokesRadius } from "../core/geometry";
+import { BallDrag, type DofValues } from "./rigDemo";
 
 export interface JointToolState {
   /** Joint currently being edited (its axis gizmo is showing). */
@@ -156,6 +157,10 @@ export class JointTool {
   }
 
   deselect(): void {
+    if (this.rig) {
+      this.rigDragEnd();
+      this.rig = undefined;
+    }
     this.setHighlights(false);
     this.jointId = null;
     this.armedDof = null;
@@ -471,7 +476,7 @@ export class JointTool {
 
   private buildGizmo(): void {
     const joint = this.jointId ? this.doc.getJoint(this.jointId) : undefined;
-    if (!joint || this.planeRigging) return;
+    if (!joint) return;
 
     this.proxy = new THREE.Group();
     // while exploded, show the axis where the child currently sits
@@ -489,12 +494,15 @@ export class JointTool {
       posedJointFrame(joint, { x: 0, y: 0, z: 0, w: 1 }),
     );
     // the axis arrow and pivot keep a fixed size on screen (same guide as
-    // the Articulate tool), however big the part or close the camera
-    this.axisGuide = new JointAxisGuide(
-      this.viewport.camera,
-      this.viewport.renderer.domElement,
-    );
-    this.proxy.add(this.axisGuide);
+    // the Articulate tool), however big the part or close the camera. Touch
+    // rigging shows the sketch plane instead
+    if (!this.planeRigging) {
+      this.axisGuide = new JointAxisGuide(
+        this.viewport.camera,
+        this.viewport.renderer.domElement,
+      );
+      this.proxy.add(this.axisGuide);
+    }
     // armed: show the motion being demonstrated (the circle it turns along,
     // or the line it slides on), as the gizmo ring used to
     if (this.armedDof) {
@@ -514,8 +522,9 @@ export class JointTool {
     this.restDirection = this.partDirection(joint);
     this.refreshRangeVisuals();
 
-    // while demonstrating, the part itself is dragged — no gizmo
-    if (this.armedDof !== null) {
+    // while demonstrating, the part itself is dragged — no gizmo; touch
+    // rigging places the joint with the plane — no gizmo either
+    if (this.armedDof !== null || this.planeRigging) {
       this.viewport.invalidate();
       return;
     }
@@ -591,17 +600,17 @@ export class JointTool {
   }
 
   /** Rebuild the range fills: while a DoF is armed only that DoF shows
-   *  (`preview` overrides its stored range mid-demonstration); otherwise
-   *  every unlocked DoF's committed range shows. */
-  private refreshRangeVisuals(preview?: [number, number]): void {
+   *  (touch rigging: the DoFs being demonstrated); `preview` overrides
+   *  stored ranges mid-demonstration. Otherwise every unlocked DoF's
+   *  committed range shows. */
+  private refreshRangeVisuals(preview?: Partial<Record<JointDofName, [number, number]>>): void {
     const joint = this.jointId ? this.doc.getJoint(this.jointId) : undefined;
     if (!this.rangeGroup || !joint) return;
     this.clearRangeVisuals();
     const length = this.axisLength(joint);
-    const dofs = this.armedDof ? [this.armedDof] : JOINT_DOF_NAMES;
+    const dofs = this.rig?.dofs ?? (this.armedDof ? [this.armedDof] : JOINT_DOF_NAMES);
     for (const dof of dofs) {
-      const range =
-        preview && dof === this.armedDof ? preview : joint.dofs[dof].range;
+      const range = preview?.[dof] ?? joint.dofs[dof].range;
       const mesh = dofRangeVisual(dof, range, length, this.restDirection);
       if (mesh) this.rangeGroup.add(mesh);
     }
@@ -678,12 +687,7 @@ export class JointTool {
     this.viewport.renderer.domElement.setPointerCapture?.(event.pointerId);
 
     this.dragging = true;
-    this.baselineTransforms.clear();
-    for (const partId of partsInSubtree(this.doc.allJoints(), joint.childPartId)) {
-      for (const stroke of this.doc.strokesInPart(partId)) {
-        this.baselineTransforms.set(stroke.id, cloneTransform(stroke.transform));
-      }
-    }
+    this.captureBaseline(joint);
   }
 
   private updateDemo(event: PointerEvent): void {
@@ -693,28 +697,27 @@ export class JointTool {
     const raw = this.demo.update(ray, px);
     this.sessionMin = Math.min(this.sessionMin, raw);
     this.sessionMax = Math.max(this.sessionMax, raw);
-    this.refreshRangeVisuals(this.sessionRange());
-    this.applyDemoValue(joint, this.armedDof, raw);
+    this.refreshRangeVisuals({ [this.armedDof]: this.sessionRange() });
+    this.applyDemoValues(joint, { [this.armedDof]: raw });
   }
 
   /** The range this demonstration session would commit right now. */
-  private sessionRange(): [number, number] {
+  private sessionRange(min = this.sessionMin, max = this.sessionMax): [number, number] {
     if (this.mirror) {
-      const extreme = Math.max(-this.sessionMin, this.sessionMax);
+      const extreme = Math.max(-min, max);
       return [-extreme, extreme];
     }
-    return [Math.min(0, this.sessionMin), Math.max(0, this.sessionMax)];
+    return [Math.min(0, min), Math.max(0, max)];
   }
 
   /** Move the child subtree live during a demonstration (unclamped). */
-  private applyDemoValue(joint: Joint, dof: JointDofName, value: number): void {
+  private applyDemoValues(joint: Joint, values: DofValues): void {
     const joints = this.doc.allJoints();
     // the baseline transforms were captured at rest (the tool guarantees
     // it), so measure from all-zero values — never from the joint's current
     // value, which this method itself overwrites every frame
     const before: JointValues = atRest;
-    const after: JointValues = (j, d) =>
-      j.id === joint.id && d === dof ? value : 0;
+    const after: JointValues = (j, d) => (j.id === joint.id ? (values[d] ?? 0) : 0);
     const baseDeltas = computePartDeltas(joints, before);
     const nowDeltas = computePartDeltas(joints, after);
     for (const [strokeId, transform] of this.baselineTransforms) {
@@ -725,7 +728,185 @@ export class JointTool {
       const patch = rigidMultiply(current, rigidInvert(base));
       this.doc.setStrokeTransform(strokeId, applyRigidToTransform(patch, transform));
     }
-    this.doc.setJointValue(joint.id, dof, value);
+    for (const [dof, value] of Object.entries(values) as [JointDofName, number][]) {
+      this.doc.setJointValue(joint.id, dof, value);
+    }
+  }
+
+  /** Capture the child subtree's rest transforms for a demonstration. */
+  private captureBaseline(joint: Joint): void {
+    this.baselineTransforms.clear();
+    for (const partId of partsInSubtree(this.doc.allJoints(), joint.childPartId)) {
+      for (const stroke of this.doc.strokesInPart(partId)) {
+        this.baselineTransforms.set(stroke.id, cloneTransform(stroke.transform));
+      }
+    }
+  }
+
+  /** Put the demonstrated subtree back at rest. */
+  private restoreBaseline(joint: Joint, dofs: JointDofName[]): void {
+    for (const [strokeId, transform] of this.baselineTransforms) {
+      if (this.doc.getStroke(strokeId)) this.doc.setStrokeTransform(strokeId, transform);
+    }
+    for (const dof of dofs) this.doc.setJointValue(joint.id, dof, 0);
+    this.baselineTransforms.clear();
+  }
+
+  // --- touch rigging with the sketch plane (driven by TouchRigTool) ---
+
+  /** Demonstration with the plane: the DoFs shown and their extremes over
+   *  every drag of one handle hold. */
+  private rig?: {
+    dofs: JointDofName[];
+    pivot: Vec3;
+    axis: Vec3;
+    min: DofValues;
+    max: DofValues;
+  };
+  private rigDrag?: { values(fingersPx: THREE.Vector2[]): DofValues };
+
+  /**
+   * Start demonstrating `dofs` of joint `jointId` in the frame the sketch
+   * plane gives (`pivot`, `axis`); the same joint, DoFs and frame as the
+   * running demonstration continue it. Starting places the joint there and
+   * locks every other DoF (one undo step: the paper's joint type is
+   * inferred from the handle). Each drag then works like the desktop
+   * demonstration (`rigDragBegin` … `rigDragEnd`).
+   */
+  rigBegin(jointId: string, pivot: Vec3, axis: Vec3, dofs: JointDofName[]): void {
+    const current = this.rig;
+    if (
+      current &&
+      this.jointId === jointId &&
+      current.dofs.join() === dofs.join() &&
+      close(current.pivot, pivot) &&
+      close(current.axis, axis)
+    ) {
+      return;
+    }
+    this.rigEnd();
+    if (!this.doc.getJoint(jointId) || this.doc.exploded) return;
+    if (this.jointId !== jointId) this.selectJoint(jointId);
+    else this.ensureRestPose();
+    const joint = this.doc.getJoint(jointId)!;
+    const after = cloneJoint(joint);
+    after.pivot = { ...pivot };
+    after.axis = { ...axis };
+    after.dofs = lockedDofs();
+    this.undo.push(updateJointCommand(this.doc, cloneJoint(joint), after, "Place joint on plane"));
+    this.rig = { dofs: [...dofs], pivot: { ...pivot }, axis: { ...axis }, min: {}, max: {} };
+    this.armedDof = dofs.length === 1 ? dofs[0] : null;
+    this.rebuildGizmo();
+    this.notify();
+  }
+
+  /**
+   * One drag of the demonstration, from the fingers' positions now. A hinge
+   * turns like the desktop's knob around the pivot, a slider follows the
+   * fingers along the axis (`DofDrag`, as on the desktop); a ball keeps
+   * the grabbed point `grab` under the finger (`BallDrag`).
+   */
+  rigDragBegin(fingersPx: THREE.Vector2[], grab?: THREE.Vector3): void {
+    const joint = this.jointId ? this.doc.getJoint(this.jointId) : undefined;
+    const rig = this.rig;
+    if (!joint || !rig || fingersPx.length === 0) return;
+    this.rigDragEnd();
+    this.viewport.camera.updateMatrixWorld();
+    const rect = this.viewport.renderer.domElement.getBoundingClientRect();
+    const size = new THREE.Vector2(rect.width, rect.height);
+    const view = { camera: this.viewport.camera, size };
+    const pivot = new THREE.Vector3(joint.pivot.x, joint.pivot.y, joint.pivot.z);
+    const axis = new THREE.Vector3(joint.axis.x, joint.axis.y, joint.axis.z).normalize();
+    const at = (fingers: THREE.Vector2[]) =>
+      fingers.length >= 2 ? fingers[0].clone().add(fingers[1]).multiplyScalar(0.5) : fingers[0].clone();
+    const rayOf = (px: THREE.Vector2) => {
+      const raycaster = new THREE.Raycaster();
+      raycaster.setFromCamera(
+        new THREE.Vector2((px.x / size.x) * 2 - 1, -(px.y / size.y) * 2 + 1),
+        this.viewport.camera,
+      );
+      return raycaster.ray;
+    };
+
+    if (rig.dofs.length === 1) {
+      const dof = rig.dofs[0];
+      const drag = new DofDrag(
+        dof === "translation" ? "translate" : "rotate",
+        pivot,
+        axis,
+        this.viewport.camera,
+        size,
+      );
+      const start = at(fingersPx);
+      drag.begin(rayOf(start), start);
+      this.rigDrag = {
+        values: (fingers) => {
+          const px = at(fingers);
+          return { [dof]: drag.update(rayOf(px), px) };
+        },
+      };
+    } else {
+      const ball = new BallDrag(pivot, grab ?? this.restCentroidVector(joint) ?? pivot, axis, view);
+      this.rigDrag = { values: (fingers) => ball.values(fingers[0]) };
+    }
+    this.dragging = true;
+    this.captureBaseline(joint);
+  }
+
+  rigDragUpdate(fingersPx: THREE.Vector2[]): void {
+    const joint = this.jointId ? this.doc.getJoint(this.jointId) : undefined;
+    const rig = this.rig;
+    if (!joint || !rig || !this.rigDrag || fingersPx.length === 0) return;
+    const values = this.rigDrag.values(fingersPx);
+    const preview: Partial<Record<JointDofName, [number, number]>> = {};
+    for (const dof of rig.dofs) {
+      const value = values[dof] ?? 0;
+      rig.min[dof] = Math.min(rig.min[dof] ?? 0, value);
+      rig.max[dof] = Math.max(rig.max[dof] ?? 0, value);
+      preview[dof] = this.sessionRange(rig.min[dof], rig.max[dof]);
+    }
+    this.refreshRangeVisuals(preview);
+    this.applyDemoValues(joint, values);
+  }
+
+  /** The drag lifted: the part snaps back to rest and the ranges shown so
+   *  far are committed (one undo step), as on the desktop. */
+  rigDragEnd(): void {
+    if (!this.rigDrag) return;
+    this.rigDrag = undefined;
+    this.dragging = false;
+    const joint = this.jointId ? this.doc.getJoint(this.jointId) : undefined;
+    const rig = this.rig;
+    if (!joint || !rig) return;
+    this.restoreBaseline(joint, rig.dofs);
+    const before = cloneJoint(joint);
+    const after = cloneJoint(joint);
+    let changed = false;
+    for (const dof of rig.dofs) {
+      const range = this.sessionRange(rig.min[dof] ?? 0, rig.max[dof] ?? 0);
+      after.dofs[dof].range = range;
+      changed ||= range[0] !== before.dofs[dof].range[0] || range[1] !== before.dofs[dof].range[1];
+    }
+    if (changed) this.undo.push(updateJointCommand(this.doc, before, after, "Set joint range"));
+    this.refreshRangeVisuals();
+  }
+
+  /** The handle was let go: the demonstration is over. True if it set a
+   *  range. */
+  rigEnd(): boolean {
+    this.rigDragEnd();
+    const rig = this.rig;
+    if (!rig) return false;
+    this.rig = undefined;
+    this.armedDof = null;
+    this.rebuildGizmo();
+    this.notify();
+    return rig.dofs.some((dof) => (rig.min[dof] ?? 0) < 0 || (rig.max[dof] ?? 0) > 0);
+  }
+
+  private restCentroidVector(joint: Joint): THREE.Vector3 | undefined {
+    const c = this.restCentroid(joint.childPartId);
+    return c && new THREE.Vector3(c.x, c.y, c.z);
   }
 
   private onDragEnd(): void {
@@ -736,13 +917,7 @@ export class JointTool {
 
     if (this.armedDof) {
       // snap the part back to rest and commit the demonstrated range
-      for (const [strokeId, transform] of this.baselineTransforms) {
-        if (this.doc.getStroke(strokeId)) {
-          this.doc.setStrokeTransform(strokeId, transform);
-        }
-      }
-      this.doc.setJointValue(joint.id, this.armedDof, 0);
-      this.baselineTransforms.clear();
+      this.restoreBaseline(joint, [this.armedDof]);
 
       const range = this.sessionRange();
       const before = cloneJoint(joint);
@@ -793,4 +968,8 @@ export class JointTool {
     // re-orthonormalize the proxy's basis (U/V are derived from the axis)
     this.rebuildGizmo();
   }
+}
+
+function close(a: Vec3, b: Vec3): boolean {
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) < 1e-6;
 }

@@ -9,7 +9,7 @@
 
     <!-- One overlay grid over the canvas, so regions can never overlap:
          tool palette (left column) · options bar (top row) · panels (right
-         column) · hint (bottom of the free area). The grid itself lets
+         column) · tips button + popup (bottom of the free area). The grid itself lets
          pointer events through to the canvas; only its contents take them. -->
     <div class="overlay">
       <nav class="palette" :class="{ compact: touchUi }" aria-label="Tools">
@@ -289,7 +289,32 @@
         </div>
       </div>
 
-      <p v-if="hint" class="hint">{{ hint }}</p>
+      <div class="tip-area">
+        <p v-if="flashHint" class="flash" role="status">{{ flashHint }}</p>
+        <section v-if="tipOpen && helpTip" class="tip-popup" aria-label="Tips">
+          <header>
+            <strong>{{ helpTip.title }}</strong>
+            <button class="tip-close" aria-label="Close tips" @click="toggleTip">×</button>
+          </header>
+          <dl>
+            <template v-for="[gesture, effect] in helpTip.items" :key="gesture">
+              <dt>{{ gesture }}</dt>
+              <dd>{{ effect }}</dd>
+            </template>
+          </dl>
+        </section>
+        <button
+          v-if="helpTip"
+          class="tip-button"
+          :class="{ active: tipOpen }"
+          :aria-expanded="tipOpen"
+          aria-label="Tips for this tool"
+          title="Tips for this tool"
+          @click="toggleTip"
+        >
+          ?
+        </button>
+      </div>
 
       <div class="side">
     <bottom-panels
@@ -513,11 +538,6 @@ const HOLD_TITLES: Record<MarkKind, string> = {
   add: "Segment — hold, and squiggle over strokes with your other hand (squiggle again to unmark); let go to add them to the active part",
   remove: "Unsegment — hold, and squiggle over strokes with your other hand (squiggle again to unmark); let go to take them out of their part",
 };
-const HOLD_HINTS: Record<MarkKind, string> = {
-  erase: "Squiggle over strokes to erase (squiggle again to unmark) · let go to erase",
-  add: "Squiggle over strokes to add to the active part (again to unmark) · let go to add",
-  remove: "Squiggle over strokes to take out of their part (again to unmark) · let go to remove",
-};
 const holdKind = ref<MarkKind | null>(null);
 /** SVG `points` strings of the marking squiggles in progress. */
 const markTrails = ref<string[]>([]);
@@ -604,41 +624,148 @@ const RIG_LABELS: Record<string, string> = {
   ball: "ball joint",
 };
 
-const hint = computed(() => {
-  if (holdKind.value) return HOLD_HINTS[holdKind.value];
-  if (flashHint.value) return flashHint.value;
+/** Tips for the current tab and mode, shown in a small popup when the
+ *  help button is pressed: a title and [gesture, effect] rows. */
+interface HelpTip {
+  title: string;
+  items: [string, string][];
+}
+
+const HOLD_TIPS: Record<MarkKind, HelpTip> = {
+  erase: {
+    title: "Erase",
+    items: [
+      ["Squiggle over strokes", "marks them red"],
+      ["Squiggle again", "unmarks"],
+      ["Let go of the button", "erases the marked strokes"],
+    ],
+  },
+  add: {
+    title: "Add to part",
+    items: [
+      ["Squiggle over strokes", "marks them"],
+      ["Squiggle again", "unmarks"],
+      ["Let go of the button", "adds them to the active part"],
+    ],
+  },
+  remove: {
+    title: "Take out of part",
+    items: [
+      ["Squiggle over strokes", "marks them"],
+      ["Squiggle again", "unmarks"],
+      ["Let go of the button", "takes them out of their part"],
+    ],
+  },
+};
+
+const PLANE_TIPS: [string, string][] = [
+  ["Tap a stroke or grid line", "anchors the plane there; two taps put the blue axis through both points"],
+  ["Tap an anchor", "removes it"],
+  ["Hold an axis, the border or the centre, drag with 1–2 more fingers", "moves the plane"],
+  ["Drag elsewhere", "orbits; two fingers pan and zoom"],
+];
+
+const helpTip = computed<HelpTip | null>(() => {
+  if (holdKind.value) return HOLD_TIPS[holdKind.value];
   switch (activeTool.value) {
     case "joint":
-      if (touchUi.value && !armedDof.value) {
+      if (touchUi.value) {
         return rigMode.value === "manipulate"
-          ? "Place the plane on the joint: tap strokes or grid lines to anchor it (two taps put an axis through both points) · hold an axis, the border or the centre and drag with another finger to move it · then switch to Rig"
-          : "Hold an axis, the border or the centre and drag a part to set its joint (axis: hinge, 2 fingers slide; border: slide; centre: ball) · drag from a parent part to a child to connect them";
+          ? {
+              title: "Rigging · Move plane",
+              items: [
+                ...PLANE_TIPS,
+                ["Put the plane on the joint", "then switch to Rig (hinge icon)"],
+              ],
+            }
+          : {
+              title: "Rigging · Rig",
+              items: [
+                ["Drag from a parent part to a child", "connects them"],
+                ["Hold an axis, drag a part", "hinge about that axis; with 2 fingers, a slider along it"],
+                ["Hold the border, drag a part", "slider in the plane"],
+                ["Hold the centre, drag a part", "ball joint"],
+                ["Drag again", "the furthest you go (red) becomes the range"],
+                ["Let go of the handle", "done; Undo steps back"],
+              ],
+            };
       }
       if (!editingJointId.value) {
-        return "Drag from a parent part to a child part to create a joint; click a part to edit its joint";
+        return {
+          title: "Rigging",
+          items: [
+            ["Drag from a parent part to a child part", "creates a joint"],
+            ["Click a part", "edits the joint that drives it"],
+          ],
+        };
       }
       if (armedDof.value) {
-        return "Drag the part through its motion — how far you move it becomes the range; release to snap back";
+        return {
+          title: "Rigging · Range",
+          items: [
+            ["Drag the part through its motion", "how far you go becomes the range"],
+            ["Release", "the part snaps back"],
+          ],
+        };
       }
-      return "T moves the pivot, R aims the arrow; arm a motion in the panel to demonstrate its range";
+      return {
+        title: "Rigging · Axis",
+        items: [
+          ["T", "moves the pivot"],
+          ["R", "aims the arrow"],
+          ["Arm a motion in the panel", "then drag to demonstrate its range"],
+        ],
+      };
     case "draw":
       if (explodeMode.value && !selectedPart.value) {
-        return "Exploded view: pick a part in the Parts tab to draw into it (or collapse first)";
+        return {
+          title: "Draw · Exploded",
+          items: [["Pick a part in the Parts tab", "to draw into it, or collapse first"]],
+        };
       }
-      if (!touchUi.value) return "";
+      if (!touchUi.value) return null;
       return fingerMode.value === "draw"
-        ? "One finger draws · two fingers pan and zoom · three fingers orbit · switch to Manipulate to move the plane"
-        : "Tap strokes or grid lines to anchor the plane · hold an axis, the border or the centre and drag with 1–2 more fingers to move it · drag elsewhere to orbit · two fingers pan and zoom";
+        ? {
+            title: "Draw",
+            items: [
+              ["One finger", "draws"],
+              ["Two fingers", "pan and zoom"],
+              ["Three fingers", "orbit"],
+              ["Hold the erase button", "and squiggle to erase"],
+              ["Hand icon", "switches to moving the plane"],
+            ],
+          }
+        : { title: "Draw · Move plane", items: PLANE_TIPS };
     case "segment":
-      return activePart.value ? `Painting: ${activePart.value.name}` : "No active part";
+      return {
+        title: "Parts",
+        items: [
+          ["Active part", activePart.value?.name ?? "none"],
+          ...(touchUi.value
+            ? ([["Hold + or −, squiggle", "adds strokes to the active part / takes them out"]] as [string, string][])
+            : []),
+        ],
+      };
     case "none":
       return explodeMode.value
-        ? "Drag away from the model's center to spread the parts further; Collapse puts them back"
-        : "";
+        ? {
+            title: "Exploded",
+            items: [
+              ["Drag away from the model's centre", "spreads the parts further"],
+              ["Collapse", "puts them back"],
+            ],
+          }
+        : null;
     default:
-      return "";
+      return null;
   }
 });
+
+const tipOpen = ref(false);
+function toggleTip(): void {
+  tipOpen.value = !tipOpen.value;
+  emit("panel", null, tipOpen.value ? "open-tips" : "close-tips", { tool: activeTool.value });
+}
 
 undoStack.onChange = () => {
   canUndo.value = undoStack.canUndo;
@@ -652,18 +779,6 @@ onMounted(() => {
   drawTool = new DrawTool(viewport, surface, doc, undoStack, strokeRenderer);
   planeWidget = new SketchPlaneWidget(viewport, surface);
   strokeMarker = new StrokeMarker(viewport, doc, strokeRenderer);
-  touchRig = new TouchRigTool(viewport, surface, planeWidget, doc, undoStack, strokeRenderer);
-  touchRig.onRigged = (kind, jointId) => {
-    emit("panel", "rigging", "touch-rig", { kind, jointId });
-    flash(`Joint set: ${RIG_LABELS[kind]}`);
-  };
-  touchRig.onRefused = (reason) => flash(RIG_REFUSALS[reason]);
-  touchRig.onAnchorTap = ({ change, count, on }) => {
-    emit("panel", "rigging", change === "add" ? "plane-anchor" : "plane-anchor-remove", {
-      count,
-      ...(on && { on }),
-    });
-  };
   // a lone finger on a stroke belongs to the tool (select, pose, connect…),
   // not the camera
   viewport.touchWantedByTool = (event) => {
@@ -712,6 +827,18 @@ onMounted(() => {
     editingJointId.value = state.jointId;
     armedDof.value = state.armedDof;
     mirrorRange.value = state.mirror;
+  };
+  touchRig = new TouchRigTool(viewport, surface, planeWidget, doc, strokeRenderer, jointTool);
+  touchRig.onRigged = (kind, jointId) => {
+    emit("panel", "rigging", "touch-rig", { kind, jointId });
+    flash(`Joint set: ${RIG_LABELS[kind]}`);
+  };
+  touchRig.onRefused = (reason) => flash(RIG_REFUSALS[reason]);
+  touchRig.onAnchorTap = ({ change, count, on }) => {
+    emit("panel", "rigging", change === "add" ? "plane-anchor" : "plane-anchor-remove", {
+      count,
+      ...(on && { on }),
+    });
   };
   jointLines = new JointLines(doc, viewport);
   explodeTool = new ExplodeTool(viewport, doc, undoStack);
@@ -1453,20 +1580,95 @@ kbd {
   background: rgba(0, 0, 0, 0.08);
 }
 
-.hint {
+.tip-area {
   grid-column: 2;
   grid-row: 3;
   justify-self: start;
   align-self: end;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
   max-width: 100%;
+  /* click-through except for the popup and button themselves */
+  pointer-events: none;
+}
+
+.tip-area > * {
+  pointer-events: auto;
+}
+
+.flash {
   margin: 0;
-  padding: 8px 12px;
+  max-width: 340px;
+  padding: 7px 11px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.9);
-  font-size: 0.85em;
-  font-weight: 700;
+  background: rgba(40, 46, 56, 0.92);
+  color: #fff;
+  font-size: 0.82em;
+  font-weight: 600;
   line-height: 1.35;
   pointer-events: none;
+}
+
+.tip-popup {
+  width: min(320px, 100%);
+  padding: 10px 12px 12px;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.16);
+  font-size: 0.82em;
+  line-height: 1.35;
+}
+
+.tip-popup header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.tip-popup header strong {
+  font-size: 1.05em;
+}
+
+.tip-close {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 1.1em;
+  line-height: 1;
+}
+
+.tip-popup dl {
+  margin: 0;
+}
+
+.tip-popup dt {
+  margin-top: 6px;
+  font-weight: 700;
+}
+
+.tip-popup dd {
+  margin: 1px 0 0;
+  color: #4a5361;
+}
+
+.tip-button {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 1.05em;
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+}
+
+.tip-button.active {
+  background: #2b3038;
+  color: #fff;
 }
 
 .side {
