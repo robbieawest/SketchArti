@@ -18,6 +18,10 @@ CameraControls.install({ THREE });
  *   - middle drag    → pan
  *   - space + drag   → pan
  *   - alt + drag     → orbit
+ *
+ * Touch (see TOUCH_MODE.md): two fingers pinch-zoom and pan; one finger
+ * orbits unless `setOneFingerOrbit(false)` gives it to the tool. While an
+ * Apple Pencil is down, finger touches are dropped (palm rejection).
  */
 export class Viewport {
   readonly renderer: THREE.WebGLRenderer;
@@ -42,6 +46,7 @@ export class Viewport {
   private wheelTimer: ReturnType<typeof setTimeout> | undefined;
   private cameraActivityReported = false;
   private readonly cameraActivityListeners = new Set<(active: boolean) => void>();
+  private readonly pensDown = new Set<number>();
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -78,6 +83,18 @@ export class Viewport {
     this.controls.mouseButtons.wheel = CameraControls.ACTION.DOLLY;
     this.controls.mouseButtons.middle = CameraControls.ACTION.TRUCK;
     this.controls.mouseButtons.right = CameraControls.ACTION.DOLLY;
+    this.controls.touches.one = CameraControls.ACTION.TOUCH_ROTATE;
+    this.controls.touches.two = CameraControls.ACTION.TOUCH_DOLLY_TRUCK;
+    // iPadOS keeps three-finger gestures for itself
+    this.controls.touches.three = CameraControls.ACTION.NONE;
+
+    // capture phase on the container: runs before the canvas's own
+    // listeners (tools, camera-controls), so dropped touches reach none
+    container.addEventListener("pointerdown", this.onTouchFilter, { capture: true });
+    window.addEventListener("pointerup", this.onPenUp);
+    window.addEventListener("pointercancel", this.onPenUp);
+    // Safari's page pinch-zoom would fight the canvas's own pinch
+    document.addEventListener("gesturestart", preventDefault);
 
     window.addEventListener("keydown", this.onKeyDown);
     window.addEventListener("keyup", this.onKeyUp);
@@ -122,6 +139,26 @@ export class Viewport {
   get cameraOwnsPointer(): boolean {
     return this.controls.mouseButtons.left !== CameraControls.ACTION.NONE;
   }
+
+  /** Whether one finger orbits the camera (true) or belongs to the active
+   *  tool (false). Two fingers always pinch-zoom and pan. */
+  setOneFingerOrbit(orbit: boolean): void {
+    this.controls.touches.one = orbit
+      ? CameraControls.ACTION.TOUCH_ROTATE
+      : CameraControls.ACTION.NONE;
+  }
+
+  private onTouchFilter = (event: PointerEvent): void => {
+    if (event.pointerType === "pen") {
+      this.pensDown.add(event.pointerId);
+    } else if (event.pointerType === "touch" && this.pensDown.size > 0) {
+      event.stopPropagation();
+    }
+  };
+
+  private onPenUp = (event: PointerEvent): void => {
+    this.pensDown.delete(event.pointerId);
+  };
 
   /** Notifies when the user starts/stops driving the camera (drag with a
    *  camera button, or wheel — the latter settles after a short pause).
@@ -178,6 +215,10 @@ export class Viewport {
     window.removeEventListener("pointerup", this.onCameraPointerUp);
     window.removeEventListener("pointercancel", this.onCameraPointerUp);
     this.renderer.domElement.removeEventListener("wheel", this.onCameraWheel);
+    this.container.removeEventListener("pointerdown", this.onTouchFilter, { capture: true });
+    window.removeEventListener("pointerup", this.onPenUp);
+    window.removeEventListener("pointercancel", this.onPenUp);
+    document.removeEventListener("gesturestart", preventDefault);
     this.resizeObserver.disconnect();
     this.controls.dispose();
     this.renderer.dispose();
@@ -220,4 +261,8 @@ export class Viewport {
       this.controls.mouseButtons.left = CameraControls.ACTION.NONE;
     }
   };
+}
+
+function preventDefault(event: Event): void {
+  event.preventDefault();
 }

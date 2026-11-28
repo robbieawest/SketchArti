@@ -11,9 +11,24 @@ import {
   computeVertexWidths,
   createRibbonMaterial,
 } from "../engine/ribbon";
-import { HIGHLIGHT_COLORS } from "../engine/StrokeRenderer";
+import { HIGHLIGHT_COLORS, type StrokeRenderer } from "../engine/StrokeRenderer";
+import type { SketchPlaneWidget } from "../engine/SketchPlaneWidget";
+import { collectPickables } from "../engine/picking";
+import {
+  ANCHOR_TAP_TOLERANCE_PX,
+  pickGridAnchor,
+  pickStrokeAnchor,
+  type AnchorHit,
+} from "../engine/anchorPicking";
 
 const SMOOTHING_WINDOW = 4;
+/** A touch counts as a tap if it ends this soon, having moved this little. */
+const TAP_MAX_MS = 400;
+const TAP_MAX_PX = 10;
+
+/** What a single finger does in the Draw tool (TOUCH_MODE.md). The mouse
+ *  and the Apple Pencil ignore it: they always draw. */
+export type FingerMode = "draw" | "manipulate";
 
 /**
  * Left-drag draws a stroke onto the canvas surface: each pointer move is
@@ -21,6 +36,11 @@ const SMOOTHING_WINDOW = 4;
  * moving average (Penzil's approach), and shown via a live preview mesh.
  * On release the points are recentered on their pivot and committed to the
  * document through the undo stack.
+ *
+ * Touch: in "draw" finger mode one finger draws and a second finger
+ * cancels the stroke (the camera takes both). In "manipulate" mode fingers
+ * never draw; a tap on a stroke or grid line anchors the sketch plane
+ * widget, a tap on an anchor removes it. The pen always draws.
  */
 export type MirrorAxis = "off" | "x" | "y" | "z";
 
@@ -35,7 +55,19 @@ export class DrawTool {
    *  preview glows purple so the user knows. */
   targetPartId?: string;
 
+  fingerMode: FingerMode = "draw";
+  /** Touch-mode sketch plane widget; anchor taps need it. */
+  widget?: SketchPlaneWidget;
+  /** An anchor was added (with what it landed on) or removed. */
+  onAnchorTap?: (change: "add" | "remove", count: number, on?: AnchorHit["on"]) => void;
+  /** The first Apple Pencil touch (the editor switches fingers to manipulate). */
+  onPenSeen?: () => void;
+
   private drawing = false;
+  private drawingPointerId = -1;
+  private readonly touchesDown = new Set<number>();
+  private tap?: { pointerId: number; x: number; y: number; time: number };
+  private penSeen = false;
   private points: number[] = [];
   private smoothingBuffer: THREE.Vector3[] = [];
   private previewMesh?: THREE.Mesh;
@@ -46,6 +78,7 @@ export class DrawTool {
     private readonly surface: CanvasSurface,
     private readonly doc: SketchDocument,
     private readonly undo: UndoStack,
+    private readonly strokeRenderer: StrokeRenderer,
   ) {}
 
   attach(): void {
@@ -63,11 +96,34 @@ export class DrawTool {
     dom.removeEventListener("pointerup", this.onPointerUp);
     dom.removeEventListener("pointercancel", this.onPointerCancel);
     this.drawing = false;
+    this.touchesDown.clear();
+    this.tap = undefined;
     this.surface.suppressGizmo("drawing", false);
     this.discardPreview();
   }
 
   private onPointerDown = (event: PointerEvent): void => {
+    if (event.pointerType === "touch") {
+      this.touchesDown.add(event.pointerId);
+      if (this.touchesDown.size > 1) {
+        // a second finger: the camera has them both
+        this.tap = undefined;
+        if (this.drawing) this.onPointerCancel();
+        return;
+      }
+      if (this.fingerMode === "manipulate") {
+        this.tap = {
+          pointerId: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          time: performance.now(),
+        };
+        return;
+      }
+    } else if (event.pointerType === "pen" && !this.penSeen) {
+      this.penSeen = true;
+      this.onPenSeen?.();
+    }
     if (
       event.button !== 0 ||
       this.viewport.cameraOwnsPointer ||
@@ -76,6 +132,7 @@ export class DrawTool {
       return;
     }
     this.drawing = true;
+    this.drawingPointerId = event.pointerId;
     this.points = [];
     this.smoothingBuffer = [];
     this.surface.suppressGizmo("drawing", true);
@@ -84,25 +141,65 @@ export class DrawTool {
   };
 
   private onPointerMove = (event: PointerEvent): void => {
-    if (!this.drawing) return;
+    if (
+      this.tap?.pointerId === event.pointerId &&
+      Math.hypot(event.clientX - this.tap.x, event.clientY - this.tap.y) > TAP_MAX_PX
+    ) {
+      this.tap = undefined; // a drag: the camera's orbit
+    }
+    if (!this.drawing || event.pointerId !== this.drawingPointerId) return;
     this.addPoint(event);
     this.updatePreview();
   };
 
   private onPointerUp = (event: PointerEvent): void => {
-    if (!this.drawing || event.button !== 0) return;
+    this.touchesDown.delete(event.pointerId);
+    if (this.tap?.pointerId === event.pointerId) {
+      const tap = this.tap;
+      this.tap = undefined;
+      if (performance.now() - tap.time <= TAP_MAX_MS) this.anchorTap(event);
+      return;
+    }
+    if (!this.drawing || event.pointerId !== this.drawingPointerId) return;
     this.drawing = false;
     this.viewport.renderer.domElement.releasePointerCapture(event.pointerId);
     this.commit();
   };
 
-  private onPointerCancel = (): void => {
+  private onPointerCancel = (event?: PointerEvent): void => {
+    if (event) this.touchesDown.delete(event.pointerId);
+    if (this.tap && (!event || this.tap.pointerId === event.pointerId)) this.tap = undefined;
     if (!this.drawing) return;
     this.drawing = false;
     this.surface.suppressGizmo("drawing", false);
     this.discardPreview();
     this.viewport.invalidate();
   };
+
+  /** A manipulate-mode tap: remove the anchor under it, else anchor on the
+   *  stroke under it, else on a grid line. */
+  private anchorTap(event: PointerEvent): void {
+    const widget = this.widget;
+    if (!widget || !this.surface.mesh.visible) return;
+    const rect = this.viewport.renderer.domElement.getBoundingClientRect();
+    const screen = new THREE.Vector2(event.clientX - rect.left, event.clientY - rect.top);
+    const size = new THREE.Vector2(rect.width, rect.height);
+    const camera = this.viewport.camera;
+    camera.updateMatrixWorld();
+
+    const existing = widget.anchorAt(screen, size, ANCHOR_TAP_TOLERANCE_PX);
+    if (existing !== undefined) {
+      widget.removeAnchor(existing);
+      this.onAnchorTap?.("remove", widget.anchorCount);
+      return;
+    }
+    const strokes = collectPickables(this.viewport, this.doc, this.strokeRenderer);
+    const hit =
+      pickStrokeAnchor(screen, size, camera, strokes) ?? pickGridAnchor(screen, size, camera);
+    if (!hit) return;
+    widget.addAnchor(hit);
+    this.onAnchorTap?.("add", widget.anchorCount, hit.on);
+  }
 
   /** Raycast the cursor onto the drawing surface; misses are skipped, so
    *  strokes pause at the surface's edge exactly like Penzil. */

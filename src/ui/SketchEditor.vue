@@ -25,6 +25,33 @@
         <!-- options for the active tool -->
         <div class="options">
           <template v-if="activeTool === 'draw'">
+            <div v-if="touchUi" class="group finger-mode" role="radiogroup" aria-label="What one finger does">
+              <span class="caption">Finger</span>
+              <button
+                role="radio"
+                :aria-checked="fingerMode === 'draw'"
+                :class="{ active: fingerMode === 'draw' }"
+                title="One finger draws on the plane; two fingers pan and zoom"
+                @click="setFingerMode('draw')"
+              >
+                ✏️ Draw
+              </button>
+              <button
+                role="radio"
+                :aria-checked="fingerMode === 'manipulate'"
+                :class="{ active: fingerMode === 'manipulate' }"
+                title="Tap strokes or grid lines to anchor the plane; drag to orbit; two fingers pan and zoom"
+                @click="setFingerMode('manipulate')"
+              >
+                ✋ Manipulate
+              </button>
+            </div>
+            <div v-if="touchUi && anchorCount > 0" class="group">
+              <span class="caption">Anchors {{ anchorCount }}/3</span>
+              <button title="Remove the plane's anchors (the plane stays where it is)" @click="clearAnchors">
+                Clear
+              </button>
+            </div>
             <div class="group">
               <span class="caption">Plane</span>
               <button
@@ -220,7 +247,8 @@ import {
 import { ReferenceGuide, type GuideFrame, type GuideKind } from "../engine/ReferenceGuide";
 import type { ReferenceModel } from "../reference/model";
 import { GUIDE_LABELS, STUDY_CONFIG } from "./studyConfig";
-import { DrawTool } from "../tools/DrawTool";
+import { DrawTool, type FingerMode } from "../tools/DrawTool";
+import { SketchPlaneWidget } from "../engine/SketchPlaneWidget";
 import { EraseTool } from "../tools/EraseTool";
 import { SelectTool } from "../tools/SelectTool";
 import { SegmentTool, type SegmentMode } from "../tools/SegmentTool";
@@ -345,6 +373,7 @@ let articulateTool: ArticulateTool | undefined;
 let jointTool: JointTool | undefined;
 let jointLines: JointLines | undefined;
 let guide: ReferenceGuide | undefined;
+let planeWidget: SketchPlaneWidget | undefined;
 
 const activeTool = ref<ToolName>("none");
 /** Explode mode persists across tool switches so you can draw, select, etc.
@@ -356,6 +385,13 @@ const sketchVisible = ref(true);
 const snap = ref<SnapLevel>(STUDY_CONFIG.snap);
 const guideKind = ref<GuideKind>(STUDY_CONFIG.defaultGuide);
 const guideReady = ref(false);
+/** Touch UI (TOUCH_MODE.md): shown on coarse-pointer devices, or once a
+ *  finger or pen touches the sketch view. */
+const touchUi = ref(
+  typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true,
+);
+const fingerMode = ref<FingerMode>("draw");
+const anchorCount = ref(0);
 const canUndo = ref(false);
 const canRedo = ref(false);
 
@@ -411,6 +447,11 @@ const hint = computed(() => {
         return "Drag the part through its motion — how far you move it becomes the range; release to snap back";
       }
       return "T moves the pivot, R aims the arrow; arm a motion in the panel to demonstrate its range";
+    case "draw":
+      if (!touchUi.value) return "";
+      return fingerMode.value === "draw"
+        ? "One finger draws · two fingers pan and zoom · switch to Manipulate to anchor the plane or orbit"
+        : "Tap strokes or grid lines to anchor the plane (up to 3; tap an anchor to remove it) · drag to orbit · two fingers pan and zoom";
     case "segment":
       return activePart.value ? `Painting: ${activePart.value.name}` : "No active part";
     case "none":
@@ -431,7 +472,22 @@ onMounted(() => {
   viewport = new Viewport(viewportEl.value!);
   strokeRenderer = new StrokeRenderer(doc, viewport);
   surface = new CanvasSurface(viewport);
-  drawTool = new DrawTool(viewport, surface, doc, undoStack);
+  drawTool = new DrawTool(viewport, surface, doc, undoStack, strokeRenderer);
+  planeWidget = new SketchPlaneWidget(viewport, surface);
+  planeWidget.onAnchorsChanged = (count) => {
+    anchorCount.value = count;
+  };
+  drawTool.widget = planeWidget;
+  drawTool.onAnchorTap = (change, count, on) => {
+    emit("panel", "sketching", change === "add" ? "plane-anchor" : "plane-anchor-remove", {
+      count,
+      ...(on && { on }),
+    });
+  };
+  drawTool.onPenSeen = () => {
+    touchUi.value = true;
+    setFingerMode("manipulate");
+  };
   selectTool = new SelectTool(viewport, doc, undoStack, strokeRenderer);
   selectTool.onPartSelectionChanged = (partId) => {
     selectedPart.value = partId;
@@ -472,18 +528,23 @@ onMounted(() => {
     jointTool?.suppressGizmo(active);
   });
 
+  viewportEl.value!.addEventListener("pointerdown", onAnyPointerDown, { capture: true });
+  applyTouchState();
+
   window.addEventListener("keydown", onKeyDown);
   emit("ready", viewport);
 });
 
 onUnmounted(() => {
   window.removeEventListener("keydown", onKeyDown);
+  viewportEl.value?.removeEventListener("pointerdown", onAnyPointerDown, { capture: true });
   unsubscribeDoc();
   undoStack.onChange = undefined;
   attachedHandler?.detach();
   attachedHandler = null;
   jointLines?.dispose();
   guide?.dispose();
+  planeWidget?.dispose();
   surface?.dispose();
   strokeRenderer?.dispose();
   viewport?.dispose();
@@ -553,6 +614,34 @@ function orientPlane(orientation: PlaneOrientation): void {
   surface?.setOrientation(orientation);
   emit("panel", null, "orient-plane", { orientation });
 }
+
+function onAnyPointerDown(event: PointerEvent): void {
+  if (event.pointerType !== "mouse") touchUi.value = true;
+}
+
+function setFingerMode(mode: FingerMode): void {
+  if (mode === fingerMode.value) return;
+  fingerMode.value = mode;
+  emit("panel", "sketching", "finger-mode", { mode });
+}
+
+function clearAnchors(): void {
+  planeWidget?.clearAnchors();
+  emit("panel", "sketching", "clear-anchors");
+}
+
+/** Push the touch settings into the engine: one finger orbits except in
+ *  the Draw tool's draw mode; in manipulate mode the gizmo is hidden (a
+ *  finger on it would also orbit the camera). */
+function applyTouchState(): void {
+  if (!viewport || !drawTool) return;
+  const drawing = activeTool.value === "draw";
+  drawTool.fingerMode = fingerMode.value;
+  viewport.setOneFingerOrbit(!drawing || fingerMode.value === "manipulate");
+  surface?.suppressGizmo("touch-manipulate", touchUi.value && fingerMode.value === "manipulate");
+  planeWidget?.setEnabled(touchUi.value);
+}
+watch([touchUi, fingerMode, activeTool], applyTouchState);
 
 function setJointAxis(label: string, axis: Vec3 | "flip"): void {
   jointTool?.setAxis(axis);
@@ -938,6 +1027,12 @@ function onKeyDown(event: KeyboardEvent): void {
 .group select:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.finger-mode button {
+  height: 38px;
+  padding: 0 14px;
+  font-size: 1.02em;
 }
 
 .part-chip {

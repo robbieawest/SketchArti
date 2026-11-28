@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
-import type { SurfaceShape, Transform } from "../core/types";
+import type { Quat, SurfaceShape, Transform, Vec3 } from "../core/types";
 import type { Viewport } from "./Viewport";
 
 export type GizmoMode = "translate" | "rotate" | "scale";
@@ -32,6 +32,10 @@ export class CanvasSurface {
   shape: SurfaceShape = "plane";
   private visibleState = true;
   private readonly gizmoSuppressions = new Set<string>();
+  /** The user moved the plane by hand (gizmo, presets, reset, snapping);
+   *  not called for `placeAt`. Anchors listen to drop themselves. */
+  onMovedByUser?: () => void;
+  onVisibilityChanged?: () => void;
 
   constructor(private readonly viewport: Viewport) {
     const material = new THREE.MeshToonMaterial({
@@ -57,6 +61,7 @@ export class CanvasSurface {
     );
     this.controls.setSize(0.5);
     this.controls.addEventListener("change", () => viewport.invalidate());
+    this.controls.addEventListener("objectChange", () => this.onMovedByUser?.());
     viewport.scene.add(this.controls.getHelper());
     this.controls.attach(this.mesh);
     viewport.invalidate();
@@ -100,6 +105,7 @@ export class CanvasSurface {
       const r = snap.rotate;
       e.set(Math.round(e.x / r) * r, Math.round(e.y / r) * r, Math.round(e.z / r) * r);
       this.mesh.quaternion.setFromEuler(e);
+      this.onMovedByUser?.();
     }
     this.viewport.invalidate();
   }
@@ -113,6 +119,15 @@ export class CanvasSurface {
       0,
     );
     this.mesh.quaternion.setFromEuler(e);
+    this.onMovedByUser?.();
+    this.viewport.invalidate();
+  }
+
+  /** Put the plane's centre at `position`, turned by `quaternion` (scale
+   *  unchanged). Used by the touch widget's anchors. */
+  placeAt(position: Vec3, quaternion: Quat): void {
+    this.mesh.position.set(position.x, position.y, position.z);
+    this.mesh.quaternion.set(quaternion.x, quaternion.y, quaternion.z, quaternion.w);
     this.viewport.invalidate();
   }
 
@@ -121,6 +136,7 @@ export class CanvasSurface {
     this.mesh.position.set(0, 0, 0);
     this.mesh.quaternion.identity();
     this.mesh.scale.set(1, 1, 1);
+    this.onMovedByUser?.();
     this.viewport.invalidate();
   }
 
@@ -128,6 +144,7 @@ export class CanvasSurface {
     this.visibleState = visible;
     this.mesh.visible = visible;
     this.applyGizmoVisibility();
+    this.onVisibilityChanged?.();
   }
 
   /** Temporarily hide the gizmo (while drawing, while the camera moves…).
