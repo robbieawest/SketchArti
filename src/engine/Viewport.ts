@@ -60,9 +60,21 @@ export class Viewport {
   /** Asked for a lone finger touching down: true = the active tool wants
    *  it (e.g. it's on a stroke), so it shouldn't orbit the camera. */
   touchWantedByTool?: (event: PointerEvent) => boolean;
-  /** Sees every finger touch-down before the tools and camera do; returning
-   *  true claims it, and neither the tools nor the camera get it. */
-  touchInterceptor?: (event: PointerEvent) => boolean;
+  /** See every finger touch-down before the tools and camera do, lowest
+   *  priority first; the first to return true claims it, and neither the
+   *  tools nor the camera get it. */
+  private readonly touchInterceptors: { fn: (event: PointerEvent) => boolean; priority: number }[] = [];
+
+  addTouchInterceptor(fn: (event: PointerEvent) => boolean, priority = 1): void {
+    this.removeTouchInterceptor(fn);
+    this.touchInterceptors.push({ fn, priority });
+    this.touchInterceptors.sort((a, b) => a.priority - b.priority);
+  }
+
+  removeTouchInterceptor(fn: (event: PointerEvent) => boolean): void {
+    const i = this.touchInterceptors.findIndex((t) => t.fn === fn);
+    if (i >= 0) this.touchInterceptors.splice(i, 1);
+  }
   /** Like `touchInterceptor` but for finger *and* pen, and asked first:
    *  a held on-screen button (erase / segment) owns the other hand. */
   modalInterceptor?: (event: PointerEvent) => boolean;
@@ -179,7 +191,7 @@ export class Viewport {
       return;
     }
     if (event.pointerType === "touch") {
-      if (this.pensDown.size > 0 || this.touchInterceptor?.(event)) {
+      if (this.pensDown.size > 0 || this.touchInterceptors.some((t) => t.fn(event))) {
         event.stopPropagation();
         return;
       }

@@ -40,6 +40,7 @@ import { MotionGuide } from "../engine/motionGuide";
 import { JointAxisGuide } from "../engine/JointAxisGuide";
 import { strokesRadius } from "../core/geometry";
 import { BallDrag, type DofValues } from "./rigDemo";
+import { FollowRotateDrag } from "./followDrag";
 
 export interface JointToolState {
   /** Joint currently being edited (its axis gizmo is showing). */
@@ -799,9 +800,9 @@ export class JointTool {
 
   /**
    * One drag of the demonstration, from the fingers' positions now. A hinge
-   * turns like the desktop's knob around the pivot, a slider follows the
-   * fingers along the axis (`DofDrag`, as on the desktop); a ball keeps
-   * the grabbed point `grab` under the finger (`BallDrag`).
+   * or a ball keeps the grabbed point `grab` under the finger
+   * (`FollowRotateDrag`, `BallDrag`); a slider follows the fingers along the
+   * axis (`DofDrag`, as on the desktop).
    */
   rigDragBegin(fingersPx: THREE.Vector2[], grab?: THREE.Vector3): void {
     const joint = this.jointId ? this.doc.getJoint(this.jointId) : undefined;
@@ -825,7 +826,15 @@ export class JointTool {
       return raycaster.ray;
     };
 
-    if (rig.dofs.length === 1) {
+    const follow =
+      rig.dofs.length === 1 && rig.dofs[0] !== "translation" && grab
+        ? new FollowRotateDrag(pivot, axis, grab, view)
+        : undefined;
+    if (follow?.usable) {
+      // a hinge: the grabbed point stays under the finger
+      const dof = rig.dofs[0];
+      this.rigDrag = { values: (fingers) => ({ [dof]: follow.update(fingers[0]) }) };
+    } else if (rig.dofs.length === 1) {
       const dof = rig.dofs[0];
       const drag = new DofDrag(
         dof === "translation" ? "translate" : "rotate",

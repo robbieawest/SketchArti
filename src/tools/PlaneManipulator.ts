@@ -25,7 +25,7 @@ export interface HoldDrag {
 /**
  * Hold a sketch plane handle with one finger and drag with one or two more
  * (Fig. 6; gestures in `planeGestures.ts`). Claims touches through
- * `Viewport.touchInterceptor`, so a held handle and its dragging fingers
+ * `Viewport.addTouchInterceptor`, so a held handle and its dragging fingers
  * never reach the camera or the draw tool.
  *
  * A hold starts only when the touch is the only finger down and lands on a
@@ -63,14 +63,15 @@ export class PlaneManipulator {
   ) {}
 
   attach(): void {
-    this.viewport.touchInterceptor = this.intercept;
+    // before other touch gestures: a finger on a handle is the plane's
+    this.viewport.addTouchInterceptor(this.intercept, 0);
     window.addEventListener("pointermove", this.onPointerMove);
     window.addEventListener("pointerup", this.onPointerUp);
     window.addEventListener("pointercancel", this.onPointerUp);
   }
 
   detach(): void {
-    if (this.viewport.touchInterceptor === this.intercept) this.viewport.touchInterceptor = undefined;
+    this.viewport.removeTouchInterceptor(this.intercept);
     window.removeEventListener("pointermove", this.onPointerMove);
     window.removeEventListener("pointerup", this.onPointerUp);
     window.removeEventListener("pointercancel", this.onPointerUp);

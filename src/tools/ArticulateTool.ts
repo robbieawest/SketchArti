@@ -157,6 +157,7 @@ export class ArticulateTool {
   }
 
   private onPointerDown = (event: PointerEvent): void => {
+    if (event.pointerType !== "mouse" && !this.touchInput) return;
     if (event.button !== 0 || this.viewport.cameraOwnsPointer) return;
     if (this.controls && (this.controls.dragging || this.controls.axis)) {
       return; // IK handle
@@ -183,7 +184,7 @@ export class ArticulateTool {
   };
 
   private onPointerMove = (event: PointerEvent): void => {
-    if (!this.knob || !this.joint || !this.activeDof || this.touchPosing) return;
+    if (!this.knob || !this.joint || !this.activeDof) return;
     const { ray, px } = this.cursor(event);
     this.moveKnob(ray, px);
   };
@@ -204,7 +205,7 @@ export class ArticulateTool {
   }
 
   private onPointerUp = (event: PointerEvent): void => {
-    if (!this.knob || this.touchPosing) return;
+    if (!this.knob) return;
     this.knob = null;
     this.viewport.renderer.domElement.releasePointerCapture?.(event.pointerId);
     this.onDragEnd();
@@ -446,99 +447,12 @@ export class ArticulateTool {
     };
   }
 
-  // --- touch posing (Lee, Kim & Bae 2022, Fig. 14a, b, d) ---
+  /** Whether finger/Pencil input reaches the tool. Off in the touch UI,
+   *  where `TouchPoser` poses by finger. The mouse is unaffected. */
+  private touchInput = true;
 
-  /** A touch pose drag is running (driven by `PartHoldGestures`, not by
-   *  this tool's own pointer listeners). */
-  private touchPosing = false;
-  /** Touch IK: the chain, the grabbed point at rest, and the screen plane
-   *  the fingers move it on (with the grab's offset from the fingers). */
-  private touchIk?: {
-    chain: Joint[];
-    restPoint: Vec3;
-    plane: THREE.Plane;
-    offset: THREE.Vector3;
-  };
-
-  /**
-   * Hold `anchorPartId` still and drag `partId`, one of its descendants:
-   * with one finger the joint driving `partId` turns or slides (FK, the
-   * same knob drag as the mouse); with two, every joint between the two
-   * parts solves (IK) so the grabbed point `grab` follows the fingers'
-   * midpoint. False if nothing between them can move.
-   */
-  touchPoseBegin(anchorPartId: string, partId: string, fingersPx: THREE.Vector2[], grab: Vec3): boolean {
-    if (this.doc.exploded || this.dragging || fingersPx.length === 0) return false;
-    const joints = this.doc.allJoints();
-    if (!isAncestorPart(joints, anchorPartId, partId)) return false;
-    const full = jointChainTo(joints, partId);
-    const below = full.slice(full.findIndex((j) => j.childPartId === anchorPartId) + 1);
-    const chain = below.filter((j) => JOINT_DOF_NAMES.some((d) => dofUnlocked(j.dofs[d])));
-    if (chain.length === 0) return false;
-
-    this.deselect();
-    const { ray, px, size } = this.cursorAt(midpointOf(fingersPx));
-    this.touchPosing = true;
-    if (fingersPx.length < 2) {
-      const joint = chain[chain.length - 1];
-      this.joint = joint;
-      this.partId = joint.childPartId;
-      this.activeDof =
-        ROTATIONAL_DOFS.find((d) => dofUnlocked(joint.dofs[d])) ?? "translation";
-      this.setHighlights(true);
-      this.buildGizmo();
-      this.onJointSelected?.(joint.id);
-      this.beginKnob(undefined, ray, px, size);
-      return true;
-    }
-
-    this.partId = partId;
-    this.setHighlights(true);
-    const deltas = computePartDeltas(joints);
-    const restPoint = rigidApplyPoint(rigidInvert(deltas.get(partId) ?? identityRigid()), grab);
-    const at = new THREE.Vector3(grab.x, grab.y, grab.z);
-    const facing = this.viewport.camera.getWorldDirection(new THREE.Vector3());
-    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(facing, at);
-    const hit = ray.intersectPlane(plane, new THREE.Vector3()) ?? at.clone();
-    this.touchIk = { chain, restPoint, plane, offset: at.sub(hit) };
-    this.captureBaseline(chain[0].childPartId);
-    this.dragging = true;
-    this.onJointSelected?.(chain[chain.length - 1].id);
-    return true;
-  }
-
-  touchPoseUpdate(fingersPx: THREE.Vector2[]): void {
-    if (!this.touchPosing || fingersPx.length === 0) return;
-    const { ray, px } = this.cursorAt(midpointOf(fingersPx));
-    const ik = this.touchIk;
-    if (!ik) {
-      this.moveKnob(ray, px);
-      return;
-    }
-    const hit = ray.intersectPlane(ik.plane, new THREE.Vector3());
-    if (!hit) return;
-    const target = hit.add(ik.offset);
-    const joints = this.doc.allJoints();
-    const pose = solveIK(joints, ik.chain, poseFrom(joints), ik.restPoint, {
-      x: target.x,
-      y: target.y,
-      z: target.z,
-    });
-    this.applyPose(pose);
-  }
-
-  /** The drag lifted: commit it (one undo step). */
-  touchPoseEnd(): void {
-    if (!this.touchPosing) return;
-    this.touchPosing = false;
-    if (this.touchIk) {
-      this.touchIk = undefined;
-      this.onDragEnd("Articulate (IK)");
-      this.deselect();
-      return;
-    }
-    this.knob = null;
-    this.onDragEnd();
+  setTouchInput(on: boolean): void {
+    this.touchInput = on;
   }
 
   // --- dragging ---
@@ -692,8 +606,3 @@ export function twistAbout(
   return 2 * Math.atan2(rel.w < 0 ? -component : component, Math.abs(rel.w));
 }
 
-function midpointOf(fingers: THREE.Vector2[]): THREE.Vector2 {
-  return fingers.length >= 2
-    ? fingers[0].clone().add(fingers[1]).multiplyScalar(0.5)
-    : fingers[0].clone();
-}

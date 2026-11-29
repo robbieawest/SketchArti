@@ -181,6 +181,41 @@
             </div>
           </template>
 
+          <template v-else-if="activeTool === 'articulate' && touchUi">
+            <div class="group finger-mode" role="radiogroup" aria-label="Posing touch mode">
+              <button
+                role="radio"
+                aria-label="Move plane"
+                :aria-checked="poseMode === 'manipulate'"
+                :class="{ active: poseMode === 'manipulate' }"
+                title="Move plane — tap strokes or grid lines to anchor the plane; hold an axis, the border or the centre and drag with another finger to move it. Parts can't be touched in this mode."
+                @click="setPoseMode('manipulate')"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M8 12V5.5a1.5 1.5 0 0 1 3 0V11" />
+                  <path d="M11 10V4.5a1.5 1.5 0 0 1 3 0V11" />
+                  <path d="M14 10.5V6a1.5 1.5 0 0 1 3 0v7.5c0 4-2.5 6.5-6 6.5-2.6 0-4-1.2-5.4-3.2L3.8 14a1.5 1.5 0 0 1 2.4-1.8L8 14" />
+                </svg>
+              </button>
+              <button
+                role="radio"
+                aria-label="Pose"
+                :aria-checked="poseMode === 'pose'"
+                :class="{ active: poseMode === 'pose' }"
+                title="Pose — drag parts with your fingers; hold a plane handle and drag a part to pose it along the plane"
+                @click="setPoseMode('pose')"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="7" cy="17" r="2" />
+                  <circle cx="13" cy="11" r="2" />
+                  <path d="M8.4 15.6l3.2-3.2" />
+                  <path d="M14.6 9.6L19 5" />
+                  <path d="M16 4.5l3.5 0.5 0.5 3.5" />
+                </svg>
+              </button>
+            </div>
+          </template>
+
           <template v-else-if="activeTool === 'joint' && touchUi">
             <div class="group finger-mode" role="radiogroup" aria-label="Rigging touch mode">
               <button
@@ -382,7 +417,8 @@ import { SegmentTool, type SegmentMode } from "../tools/SegmentTool";
 import { ArticulateTool } from "../tools/ArticulateTool";
 import { JointTool } from "../tools/JointTool";
 import { ExplodeTool } from "../tools/ExplodeTool";
-import { PartHoldGestures, type PartHoldMode } from "../tools/PartHoldGestures";
+import { PartHoldGestures } from "../tools/PartHoldGestures";
+import { TouchPoser, type PoseTouchMode } from "../tools/TouchPoser";
 import { alignedQuaternion } from "../core/planeAnchors";
 import BottomPanels, { type PanelName } from "./BottomPanels.vue";
 import type { SketchDocument } from "../core/SketchDocument";
@@ -499,6 +535,7 @@ let tools: Record<Exclude<ToolName, "none">, ToolHandler> | undefined;
 let attachedHandler: ToolHandler | null = null;
 let explodeTool: ExplodeTool | undefined;
 let partHold: PartHoldGestures | undefined;
+let touchPoser: TouchPoser | undefined;
 let drawTool: DrawTool | undefined;
 let selectTool: SelectTool | undefined;
 let segmentTool: SegmentTool | undefined;
@@ -735,10 +772,17 @@ const helpTip = computed<HelpTip | null>(() => {
               ["Two fingers", "pan and zoom"],
               ["Three fingers", "orbit"],
               ["Hold the erase button", "and squiggle to erase"],
+              ["Hold a part, then drag outward on empty space with another finger", "explodes the others away from it"],
               ["Hand icon", "switches to moving the plane"],
             ],
           }
-        : { title: "Draw · Move plane", items: PLANE_TIPS };
+        : {
+            title: "Draw · Move plane",
+            items: [
+              ...PLANE_TIPS,
+              ["Hold a part, then drag outward on empty space with another finger", "explodes the others away from it"],
+            ],
+          };
     case "segment":
       return {
         title: "Parts",
@@ -747,7 +791,7 @@ const helpTip = computed<HelpTip | null>(() => {
           ...(touchUi.value
             ? ([
                 ["Hold + or −, squiggle", "adds strokes to the active part / takes them out"],
-                ["Hold a part, drag outward on empty space", "explodes the other parts away from it"],
+                ["Hold a part, then drag outward on empty space with another finger", "explodes the other parts away from it"],
                 ["Collapse (top right)", "puts them back"],
               ] as [string, string][])
             : []),
@@ -759,28 +803,36 @@ const helpTip = computed<HelpTip | null>(() => {
             title: "Select",
             items: [
               ["Tap a stroke", "selects it"],
-              ["Hold a part, drag outward on empty space", "explodes the other parts away from it"],
+              ["Hold a part, then drag outward on empty space with another finger", "explodes the other parts away from it"],
             ],
           }
         : null;
     case "articulate":
       if (!touchUi.value) return null;
-      return {
-        title: "Posing",
-        items: [
-          ["Drag a part", "moves its joint"],
-          ["Hold a part, drag a part it carries", "moves just that part's joint; the held part stays put"],
-          ["…with two fingers", "moves every joint between them (IK)"],
-          ["Drag empty space", "orbits; two fingers pan and zoom"],
-        ],
-      };
+      return poseMode.value === "manipulate"
+        ? {
+            title: "Posing · Move plane",
+            items: [...PLANE_TIPS, ["Then", "switch to Pose to pose along the plane"]],
+          }
+        : {
+            title: "Posing",
+            items: [
+              ["Drag a part", "turns its joint; the spot you grabbed follows your finger"],
+              ["Fingers on several parts", "pose them all at once"],
+              ["Hold a part, drag a part it carries", "only the joints below the held part move"],
+              ["Two fingers on one part", "moves every joint up to the held part (or the root) together"],
+              ["Hold a plane axis, drag a part", "it turns about that axis; with 2 fingers, slides along it"],
+              ["Hold the plane border / centre, drag a part", "it moves parallel to the plane / orbits the centre"],
+              ["Drag empty space", "orbits; two fingers pan and zoom"],
+            ],
+          };
     case "none":
       return explodeMode.value
         ? {
             title: "Exploded",
             items: [
               touchUi.value
-                ? ["Hold a part, drag outward on empty space", "spreads the others further"]
+                ? ["Hold a part, then drag outward on empty space with another finger", "spreads the others further"]
                 : ["Drag away from the model's centre", "spreads the parts further"],
               ["Collapse (top right)", "puts them back"],
             ],
@@ -813,18 +865,19 @@ onMounted(() => {
   // not the camera
   viewport.touchWantedByTool = (event) => {
     const tool = activeTool.value;
-    if (tool === "draw" || !viewport || !strokeRenderer) return false;
+    if (!viewport || !strokeRenderer) return false;
+    if (tool === "draw" && fingerMode.value === "draw") return false;
     if (tool === "joint" && rigMode.value === "manipulate") return false; // plane only
+    if (tool === "articulate" && poseMode.value === "manipulate") return false;
     const rect = viewport.renderer.domElement.getBoundingClientRect();
-    return (
-      pickStrokeOnScreen(
-        new THREE.Vector2(event.clientX - rect.left, event.clientY - rect.top),
-        viewport,
-        doc,
-        strokeRenderer,
-        MARK_TOLERANCE_PX.touch,
-      ) !== undefined
-    );
+    const screen = new THREE.Vector2(event.clientX - rect.left, event.clientY - rect.top);
+    // where a part can be held to explode, a finger that would hold one
+    // (`PartHoldGestures`' own test) doesn't orbit
+    if (explodeByHold() && partHold?.partToHold(screen)) return true;
+    // Draw → Manipulate: only a part can be held; a loose stroke still
+    // orbits like empty space
+    if (tool === "draw") return false;
+    return pickStrokeOnScreen(screen, viewport, doc, strokeRenderer, MARK_TOLERANCE_PX.touch) !== undefined;
   };
   strokeMarker.onTrail = (trails) => {
     markTrails.value = trails.map((t) => t.map((p) => `${p.x},${p.y}`).join(" "));
@@ -872,12 +925,18 @@ onMounted(() => {
   };
   jointLines = new JointLines(doc, viewport);
   explodeTool = new ExplodeTool(viewport, doc, undoStack);
-  partHold = new PartHoldGestures(viewport, doc, strokeRenderer, explodeTool, articulateTool);
-  partHold.mode = partHoldMode;
-  partHold.onGesture = (kind, phase) => {
-    if (phase !== "end") return;
-    if (kind === "explode") emit("panel", "segmenting", "touch-explode");
-    else emit("panel", "posing", "touch-pose", { kind: kind === "pose-ik" ? "ik" : "fk" });
+  partHold = new PartHoldGestures(viewport, doc, strokeRenderer, explodeTool);
+  partHold.enabled = explodeByHold;
+  partHold.onExploded = () => emit("panel", "segmenting", "touch-explode");
+  partHold.onRefused = () => flash("Exploding needs at least two parts: make parts in the Parts tab first");
+  touchPoser = new TouchPoser(viewport, surface, planeWidget, doc, undoStack, strokeRenderer);
+  touchPoser.onPosed = (detail) => emit("panel", "posing", "touch-pose", detail);
+  touchPoser.onRefused = () => flash("Collapse the parts first (top right): posing works on the assembled object");
+  touchPoser.onAnchorTap = ({ change, count, on }) => {
+    emit("panel", "posing", change === "add" ? "plane-anchor" : "plane-anchor-remove", {
+      count,
+      ...(on && { on }),
+    });
   };
   tools = {
     draw: drawTool,
@@ -911,6 +970,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   partHold?.detach();
+  touchPoser?.detach();
   touchRig?.detach();
   clearTimeout(flashTimer);
   window.removeEventListener("keydown", onKeyDown);
@@ -1050,6 +1110,16 @@ function setFingerMode(mode: FingerMode): void {
  *  resized there, and a big plane covers what's being rigged. */
 const TOUCH_PLANE_SCALE = 0.6;
 
+/** Posing tab on touch: pose by finger (default), or move the plane that
+ *  constrains a pose (parts inert). */
+const poseMode = ref<PoseTouchMode>("pose");
+
+function setPoseMode(mode: PoseTouchMode): void {
+  if (mode === poseMode.value) return;
+  poseMode.value = mode;
+  emit("panel", "posing", "pose-mode", { mode });
+}
+
 /** Rigging tab on touch: move the plane (sketches inert) or rig with it
  *  (plane fixed). Like Draw's Manipulate/Draw, the two never mix. */
 const rigMode = ref<RigTouchMode>("manipulate");
@@ -1075,7 +1145,9 @@ function applyTouchState(): void {
   if (segmentTool) segmentTool.fingerPaint = !touchUi.value;
   planeWidget?.setEnabled(
     touchUi.value &&
-      ((drawing && fingerMode.value === "manipulate") || activeTool.value === "joint"),
+      ((drawing && fingerMode.value === "manipulate") ||
+        activeTool.value === "joint" ||
+        activeTool.value === "articulate"),
   );
   setRibbonWidthScale(touchUi.value ? TOUCH_STROKE_SCALE : 1);
   syncPlaneAndRig();
@@ -1083,14 +1155,21 @@ function applyTouchState(): void {
 }
 
 /** The drawing plane shows in the Draw tab, and on touch also in the Rigging
- *  tab, where its handles rig joints (`TouchRigTool`). */
+ *  tab, where its handles rig joints (`TouchRigTool`), and in Posing, where
+ *  they constrain the pose (`TouchPoser`). */
 function syncPlaneAndRig(): void {
   const tool = activeTool.value;
   const rigging = touchUi.value && tool === "joint";
-  surface?.setVisible((tool === "draw" || rigging) && canvasVisible.value);
+  const posing = touchUi.value && tool === "articulate";
+  surface?.setVisible((tool === "draw" || rigging || posing) && canvasVisible.value);
   touchRig?.detach();
+  touchPoser?.detach();
   if (touchRig) touchRig.mode = rigMode.value;
+  if (touchPoser) touchPoser.mode = poseMode.value;
   if (rigging) touchRig?.attach();
+  if (posing) touchPoser?.attach();
+  // touch posing is TouchPoser's; the Posing tool keeps the mouse
+  articulateTool?.setTouchInput(!touchUi.value);
   jointTool?.setPlaneRigging(touchUi.value);
   // moving the plane: fingers never reach the sketch
   jointTool?.setTouchInput(!rigging || rigMode.value === "rig");
@@ -1162,27 +1241,19 @@ const RIG_REFUSALS: Record<RigRefusal, string> = {
   "no-parent": "Connect this part to its parent first: drag from the parent part to this one",
   "curved-slider": "Holding the border with two fingers would be a curved slider, which isn't supported: drag with one finger",
 };
-watch([touchUi, fingerMode, activeTool, rigMode], applyTouchState);
+watch([touchUi, fingerMode, activeTool, rigMode, poseMode], applyTouchState);
 
 function setJointAxis(label: string, axis: Vec3 | "flip"): void {
   jointTool?.setAxis(axis);
   emit("panel", "rigging", "set-joint-axis", { axis: label });
 }
 
-/** Tabs where holding a part + dragging with another finger does
- *  something on touch (`PartHoldGestures`). */
-function partHoldMode(): PartHoldMode {
-  if (!touchUi.value) return "off";
-  switch (activeTool.value) {
-    case "segment":
-    case "select":
-    case "none":
-      return "explode";
-    case "articulate":
-      return "pose";
-    default:
-      return "off";
-  }
+/** Where holding a part and pulling with a second finger explodes on touch
+ *  (`PartHoldGestures`): Draw (either mode), Parts, Select, no tool. Not
+ *  Rigging or Posing, which need the parts assembled. */
+const EXPLODE_TABS: ToolName[] = ["segment", "select", "none", "draw"];
+function explodeByHold(): boolean {
+  return touchUi.value && EXPLODE_TABS.includes(activeTool.value);
 }
 
 function activate(tool: ToolName): void {
@@ -1202,8 +1273,8 @@ function activate(tool: ToolName): void {
   // the drawing plane only participates in drawing; elsewhere it would
   // obstruct clicks on strokes
   syncPlaneAndRig();
-  // after the tools: it claims touches only where no plane widget does
-  if (["segment", "select", "none", "articulate"].includes(tool)) partHold?.attach();
+  // after the tools (it only claims a second finger once a part is held)
+  if (EXPLODE_TABS.includes(tool)) partHold?.attach();
 
   if (tool === "segment") {
     // segmentation needs a target part: create one if none exists yet, and

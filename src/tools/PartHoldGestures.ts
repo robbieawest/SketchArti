@@ -1,18 +1,21 @@
 import * as THREE from "three";
 import type { SketchDocument } from "../core/SketchDocument";
-import type { Vec3 } from "../core/types";
 import type { Viewport } from "../engine/Viewport";
-import type { StrokeRenderer } from "../engine/StrokeRenderer";
+import type { HighlightKind, StrokeRenderer } from "../engine/StrokeRenderer";
 import { collectPickables, MARK_TOLERANCE_PX } from "../engine/picking";
 import { pickStrokeAnchor } from "../engine/anchorPicking";
 import type { ExplodeTool } from "./ExplodeTool";
-import { isAncestorPart, type ArticulateTool } from "./ArticulateTool";
-
-/** What holding a part + dragging with another finger does in a tab. */
-export type PartHoldMode = "explode" | "pose" | "off";
 
 /** The held finger may drift this much and still count as holding. */
-const HOLD_SLOP_PX = 12;
+const HOLD_SLOP_PX = 20;
+/** How near a stroke (CSS px, to its centre line) a finger counts as on
+ *  that part for holding: a fingertip's worth, wider than the stroke pick
+ *  (12 px), so a resting finger reliably holds instead of orbiting. The
+ *  editor uses the same reach to keep such a finger off the camera. */
+export const HOLD_REACH_PX = 28;
+/** The part must have been held this long before the second finger lands;
+ *  a pinch or two-finger pan puts both fingers down almost together. */
+const HOLD_BEFORE_MS = 250;
 /** Pulling this fraction of the canvas's smaller side spreads the parts by
  *  one standard explode step (as the mouse drag). */
 const EXPLODE_DRAG_FRACTION = 0.2;
@@ -23,217 +26,198 @@ interface Touch {
 }
 
 /**
- * Bimanual touch gestures on parts (Lee, Kim & Bae 2022): one finger holds
- * a part still, another drags.
+ * Touch explode (Lee, Kim & Bae 2022, Fig. 9): hold a part with one
+ * finger and drag outward on empty space with another. The held part stays
+ * put; the others spread out from it (`ExplodeTool.beginHeld`). Collapse
+ * is a button.
  *
- * - "explode" (Fig. 9; Parts / Select / no tool): hold a part, drag on
- *   empty space away from it → the other parts spread out from the held
- *   one (`ExplodeTool.beginHeld`). Collapse is a button.
- * - "pose" (Fig. 14a, b, d; Posing): hold a part, drag one of its
- *   descendants → with 1 finger its own joint moves (FK); with 2 fingers
- *   every joint between the two parts solves (IK)
- *   (`ArticulateTool.touchPose*`).
- *
- * The first finger reaches the active tool as usual (a lone finger still
- * poses, selects…); when the second lands in a way that starts a gesture,
- * the first is cancelled in the tool (a synthetic pointercancel) and both
- * belong to the gesture (`Viewport.touchInterceptor`: neither the camera
- * nor the tool sees them). Anything else is left alone.
+ * The holding finger first reaches the active tool as usual; once the
+ * second finger starts the pull, the first is taken back from the tool
+ * with a synthetic `pointercancel` and the second is claimed outright
+ * (`Viewport.addTouchInterceptor`).
  */
 export class PartHoldGestures {
-  mode: () => PartHoldMode = () => "off";
-  /** A gesture started / ended, for logging. */
-  onGesture?: (kind: "explode" | "pose-fk" | "pose-ik", phase: "start" | "end") => void;
+  /** Whether holding a part explodes in the current tab/mode. */
+  enabled: () => boolean = () => false;
+  onExploded?: () => void;
+  /** The pull couldn't start: explode needs two parts with strokes. */
+  onRefused?: () => void;
 
   private readonly touches = new Map<number, Touch>();
-  /** A first finger that landed on a part and hasn't moved away. */
-  private hold?: { pointerId: number; partId: string };
-  private gesture?:
-    | { kind: "explode"; drag: number; startDistance: number }
-    | { kind: "pose"; anchor: string; partId: string; drags: number[]; grab: Vec3 };
+  private hold?: {
+    pointerId: number;
+    partId: string;
+    time: number;
+    /** Lights the part up once it's been held long enough to pull. */
+    timer: ReturnType<typeof setTimeout>;
+  };
+  private gesture?: { drag: number; from: THREE.Vector2; startDistance: number };
+  private readonly highlighted = new Map<string, HighlightKind | undefined>();
+  /** Set while sending our own `pointercancel` (see `cancelInTool`): it
+   *  bubbles to the window, where this class mustn't mistake it for the
+   *  holding finger lifting. */
+  private cancelling = false;
 
   constructor(
     private readonly viewport: Viewport,
     private readonly doc: SketchDocument,
     private readonly strokeRenderer: StrokeRenderer,
     private readonly explode: ExplodeTool,
-    private readonly posing: ArticulateTool,
   ) {}
 
   attach(): void {
-    this.viewport.touchInterceptor = this.intercept;
+    this.viewport.addTouchInterceptor(this.intercept, 1);
     window.addEventListener("pointermove", this.onPointerMove);
     window.addEventListener("pointerup", this.onPointerUp);
     window.addEventListener("pointercancel", this.onPointerUp);
   }
 
   detach(): void {
-    if (this.viewport.touchInterceptor === this.intercept) this.viewport.touchInterceptor = undefined;
+    this.viewport.removeTouchInterceptor(this.intercept);
     window.removeEventListener("pointermove", this.onPointerMove);
     window.removeEventListener("pointerup", this.onPointerUp);
     window.removeEventListener("pointercancel", this.onPointerUp);
     this.endGesture();
+    this.dropHold();
     this.touches.clear();
-    this.hold = undefined;
   }
 
   private intercept = (event: PointerEvent): boolean => {
     const px = this.toCanvas(event);
     if (event.isPrimary) {
       this.touches.clear();
-      this.hold = undefined;
+      this.dropHold();
     }
     this.touches.set(event.pointerId, { px, landing: px.clone() });
-    if (this.gesture) {
-      this.addToGesture(event.pointerId);
-      return true; // fingers joining a gesture are its own
-    }
-    const mode = this.mode();
-    if (mode === "off") return false;
+    if (this.gesture) return true; // extra fingers during a pull are swallowed
+    if (!this.enabled()) return false;
+
     if (this.touches.size === 1) {
-      const partId = this.partAt(px)?.partId;
-      this.hold = partId ? { pointerId: event.pointerId, partId } : undefined;
+      const partId = this.partAt(px, HOLD_REACH_PX);
+      if (partId) {
+        this.hold = {
+          pointerId: event.pointerId,
+          partId,
+          time: performance.now(),
+          timer: setTimeout(() => this.highlight(partId), HOLD_BEFORE_MS),
+        };
+      }
       return false; // the tool gets the first finger as usual
     }
-    if (this.touches.size !== 2 || !this.hold) return false;
-
+    // a second finger on empty space while a part is held: pull with it
     const hold = this.hold;
-    const hit = this.partAt(px);
-    if (mode === "explode" && !hit) {
-      this.cancelInTool(hold.pointerId);
-      if (!this.explode.beginHeld(hold.partId)) return false;
-      this.gesture = {
-        kind: "explode",
-        drag: event.pointerId,
-        startDistance: px.distanceTo(this.touches.get(hold.pointerId)!.landing),
-      };
-      this.onGesture?.("explode", "start");
-      return true;
+    if (this.touches.size !== 2 || !hold || this.partAt(px, MARK_TOLERANCE_PX.touch)) return false;
+    if (performance.now() - hold.time < HOLD_BEFORE_MS) return false; // a pinch
+    const held = this.touches.get(hold.pointerId)!;
+    if (!this.explode.beginHeld(hold.partId)) {
+      this.onRefused?.();
+      return false;
     }
-    if (
-      mode === "pose" &&
-      hit &&
-      !this.doc.exploded &&
-      isAncestorPart(this.doc.allJoints(), hold.partId, hit.partId)
-    ) {
-      this.cancelInTool(hold.pointerId);
-      this.gesture = { kind: "pose", anchor: hold.partId, partId: hit.partId, drags: [event.pointerId], grab: hit.point };
-      if (!this.startPose()) {
-        this.gesture = undefined;
-        return false;
-      }
-      return true;
-    }
-    return false;
+    this.cancelInTool(hold.pointerId);
+    this.highlight(hold.partId);
+    this.gesture = { drag: event.pointerId, from: held.landing, startDistance: px.distanceTo(held.landing) };
+    return true;
   };
 
-  private addToGesture(pointerId: number): void {
-    const gesture = this.gesture;
-    if (gesture?.kind !== "pose" || gesture.drags.length >= 2) return; // swallowed
-    // a second dragging finger turns FK into IK
-    this.posing.touchPoseEnd();
-    this.onGesture?.("pose-fk", "end");
-    gesture.drags.push(pointerId);
-    this.startPose();
-  }
-
-  private startPose(): boolean {
-    const gesture = this.gesture;
-    if (gesture?.kind !== "pose") return false;
-    const fingers = gesture.drags.map((id) => this.touches.get(id)!.px.clone());
-    const ok = this.posing.touchPoseBegin(gesture.anchor, gesture.partId, fingers, gesture.grab);
-    if (ok) this.onGesture?.(fingers.length >= 2 ? "pose-ik" : "pose-fk", "start");
-    return ok;
-  }
-
   private onPointerMove = (event: PointerEvent): void => {
+    if (this.cancelling) return;
     const touch = this.touches.get(event.pointerId);
     if (!touch) return;
     touch.px = this.toCanvas(event);
-    if (
-      this.hold?.pointerId === event.pointerId &&
-      !this.gesture &&
-      touch.px.distanceTo(touch.landing) > HOLD_SLOP_PX
-    ) {
-      this.hold = undefined; // a drag of its own (posing, painting…)
-    }
     const gesture = this.gesture;
-    if (!gesture) return;
-    if (gesture.kind === "explode" && event.pointerId === gesture.drag) {
-      const held = this.touches.get(this.hold?.pointerId ?? -1)?.landing;
-      if (!held) return;
+    if (gesture) {
+      if (event.pointerId !== gesture.drag) return;
       const rect = this.viewport.renderer.domElement.getBoundingClientRect();
       const scale = EXPLODE_DRAG_FRACTION * Math.min(rect.width, rect.height);
-      this.explode.updateHeld((touch.px.distanceTo(held) - gesture.startDistance) / scale);
-    } else if (gesture.kind === "pose" && gesture.drags.includes(event.pointerId)) {
-      this.posing.touchPoseUpdate(gesture.drags.map((id) => this.touches.get(id)!.px));
+      this.explode.updateHeld((touch.px.distanceTo(gesture.from) - gesture.startDistance) / scale);
+      return;
+    }
+    if (this.hold?.pointerId === event.pointerId && touch.px.distanceTo(touch.landing) > HOLD_SLOP_PX) {
+      this.dropHold(); // an ordinary drag, the tool's
     }
   };
 
   private onPointerUp = (event: PointerEvent): void => {
+    if (this.cancelling) return; // our own cancel, not a finger lifting
     if (!this.touches.delete(event.pointerId)) return;
-    const gesture = this.gesture;
-    if (!gesture) {
-      if (this.hold?.pointerId === event.pointerId) this.hold = undefined;
+    if (this.gesture) {
+      if (event.pointerId === this.gesture.drag || event.pointerId === this.hold?.pointerId) {
+        this.endGesture();
+        this.dropHold();
+      }
       return;
     }
-    const lifted =
-      event.pointerId === this.hold?.pointerId ||
-      (gesture.kind === "explode" && event.pointerId === gesture.drag) ||
-      (gesture.kind === "pose" && gesture.drags.includes(event.pointerId));
-    if (!lifted) return;
-    if (gesture.kind === "pose" && event.pointerId !== this.hold?.pointerId && gesture.drags.length === 2) {
-      // one of two dragging fingers lifted: carry on with FK on the other
-      this.posing.touchPoseEnd();
-      this.onGesture?.("pose-ik", "end");
-      gesture.drags = gesture.drags.filter((id) => id !== event.pointerId);
-      this.startPose();
-      return;
-    }
-    this.endGesture();
-    if (event.pointerId === this.hold?.pointerId) this.hold = undefined;
+    if (event.pointerId === this.hold?.pointerId) this.dropHold();
   };
 
   private endGesture(): void {
-    const gesture = this.gesture;
-    if (!gesture) return;
+    if (!this.gesture) return;
     this.gesture = undefined;
-    if (gesture.kind === "explode") {
-      this.explode.endHeld();
-      this.onGesture?.("explode", "end");
-    } else {
-      this.posing.touchPoseEnd();
-      this.onGesture?.(gesture.drags.length >= 2 ? "pose-ik" : "pose-fk", "end");
+    this.explode.endHeld();
+    this.onExploded?.();
+  }
+
+  private dropHold(): void {
+    if (this.hold) clearTimeout(this.hold.timer);
+    this.hold = undefined;
+    for (const [id, kind] of this.highlighted) {
+      if (kind) this.strokeRenderer.setHighlight(id, true, kind);
+      else this.strokeRenderer.setHighlight(id, false);
     }
+    this.highlighted.clear();
+    this.viewport.invalidate();
+  }
+
+  private highlight(partId: string): void {
+    for (const stroke of this.doc.strokesInPart(partId)) {
+      if (!this.highlighted.has(stroke.id)) {
+        this.highlighted.set(stroke.id, this.strokeRenderer.highlightOf(stroke.id));
+      }
+      this.strokeRenderer.setHighlight(stroke.id, true, "part");
+    }
+    this.viewport.invalidate();
   }
 
   /** Take the held finger back from the tool that got its pointerdown. */
   private cancelInTool(pointerId: number): void {
     const touch = this.touches.get(pointerId);
     const rect = this.viewport.renderer.domElement.getBoundingClientRect();
-    this.viewport.renderer.domElement.dispatchEvent(
-      new PointerEvent("pointercancel", {
-        pointerId,
-        pointerType: "touch",
-        bubbles: true,
-        clientX: (touch?.px.x ?? 0) + rect.left,
-        clientY: (touch?.px.y ?? 0) + rect.top,
-      }),
-    );
+    this.cancelling = true;
+    try {
+      this.viewport.renderer.domElement.dispatchEvent(
+        new PointerEvent("pointercancel", {
+          pointerId,
+          pointerType: "touch",
+          bubbles: true,
+          clientX: (touch?.px.x ?? 0) + rect.left,
+          clientY: (touch?.px.y ?? 0) + rect.top,
+        }),
+      );
+    } finally {
+      this.cancelling = false;
+    }
   }
 
-  private partAt(px: THREE.Vector2): { partId: string; point: Vec3 } | undefined {
+  /** The part a finger at `px` (canvas CSS px) would hold, if any. The
+   *  editor asks this too, to keep such a finger off the camera. */
+  partToHold(px: THREE.Vector2): string | undefined {
+    return this.partAt(px, HOLD_REACH_PX);
+  }
+
+  /** The part of the stroke nearest `px` within `reach` (CSS px). */
+  private partAt(px: THREE.Vector2, reach: number): string | undefined {
     this.viewport.camera.updateMatrixWorld();
     const rect = this.viewport.renderer.domElement.getBoundingClientRect();
     const hit = pickStrokeAnchor(
       px,
       new THREE.Vector2(rect.width, rect.height),
       this.viewport.camera,
-      collectPickables(this.viewport, this.doc, this.strokeRenderer),
-      MARK_TOLERANCE_PX.touch,
+      collectPickables(this.viewport, this.doc, this.strokeRenderer).filter(
+        (s) => this.doc.getStroke(s.id)?.partId !== undefined,
+      ),
+      reach,
     );
-    const partId = hit?.strokeId ? this.doc.getStroke(hit.strokeId)?.partId : undefined;
-    return partId && hit ? { partId, point: hit.point } : undefined;
+    return hit?.strokeId ? this.doc.getStroke(hit.strokeId)?.partId : undefined;
   }
 
   private toCanvas(event: PointerEvent): THREE.Vector2 {
