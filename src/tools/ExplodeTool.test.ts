@@ -59,12 +59,31 @@ describe("ExplodeTool held spread (touch, Fig. 9)", () => {
     expect(doc.exploded).toBe(false);
   });
 
-  it("never pulls parts inward past where the touch started", () => {
+  it("never pulls parts in past their place", () => {
     const { doc, strokes } = threeParts();
     const tool = new ExplodeTool(viewport, doc, new UndoStack());
     tool.beginHeld("b");
     tool.updateHeld(-3);
     expect(doc.getStroke(strokes[0].id)!.transform.position.x).toBeCloseTo(-2, 6);
+    tool.endHeld();
+  });
+
+  it("a second pull on the same part can pull the others back in", () => {
+    const { doc, strokes } = threeParts();
+    const tool = new ExplodeTool(viewport, doc, new UndoStack());
+    const x = (i: number) => doc.getStroke(strokes[i].id)!.transform.position.x;
+    tool.beginHeld("a");
+    tool.updateHeld(1);
+    tool.endHeld();
+    const spread = x(2);
+    tool.beginHeld("a");
+    tool.updateHeld(-0.5); // halfway back
+    expect(x(2)).toBeLessThan(spread);
+    expect(x(2)).toBeGreaterThan(2);
+    tool.updateHeld(-5); // all the way: back in place, not past it
+    expect(x(1)).toBeCloseTo(0, 6);
+    expect(x(2)).toBeCloseTo(2, 6);
+    expect(doc.exploded).toBe(false);
     tool.endHeld();
   });
 });

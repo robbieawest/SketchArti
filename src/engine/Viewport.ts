@@ -7,6 +7,9 @@ CameraControls.install({ THREE });
 /** camera-controls' pan speed (its default is 2). */
 const MOUSE_TRUCK_SPEED = 2;
 const TOUCH_TRUCK_SPEED = 3.5;
+/** A lone finger orbits only once it has moved this far (CSS px), so a tap
+ *  never nudges the camera. */
+const ORBIT_SLOP_PX = 8;
 
 /**
  * Owns the WebGL renderer, camera, scene and camera controls.
@@ -57,6 +60,13 @@ export class Viewport {
   /** A lone finger that landed on something the tool wants (it doesn't
    *  orbit while down). */
   private toolTouch?: number;
+  /** A lone finger that hasn't moved far enough to orbit yet: a tap
+   *  (e.g. an anchor tap) mustn't nudge the camera. */
+  private orbitSlop?: { pointerId: number; x: number; y: number };
+  /** Fingers the camera sees, and whether they're moving it (for
+   *  `onCameraActivity`, so gizmos hide as they do for the mouse). */
+  private readonly cameraTouches = new Set<number>();
+  private touchCameraActive = false;
   /** Asked for a lone finger touching down: true = the active tool wants
    *  it (e.g. it's on a stroke), so it shouldn't orbit the camera. */
   touchWantedByTool?: (event: PointerEvent) => boolean;
@@ -123,6 +133,8 @@ export class Viewport {
     container.addEventListener("pointerdown", this.onTouchFilter, { capture: true });
     window.addEventListener("pointerup", this.onPenUp);
     window.addEventListener("pointercancel", this.onPenUp);
+    window.addEventListener("pointermove", this.onTouchMove);
+    this.controls.addEventListener("update", this.onControlsUpdate);
 
     window.addEventListener("keydown", this.onKeyDown);
     window.addEventListener("keyup", this.onKeyUp);
@@ -177,10 +189,21 @@ export class Viewport {
 
   private applyOneFinger(): void {
     this.controls.touches.one =
-      this.oneFingerOrbit && this.toolTouch === undefined
+      this.oneFingerOrbit && this.toolTouch === undefined && this.orbitSlop === undefined
         ? CameraControls.ACTION.TOUCH_ROTATE
         : CameraControls.ACTION.NONE;
   }
+
+  /** The lone finger moved past the slop: from now on it orbits.
+   *  camera-controls re-reads `touches.one` on every move and keeps its own
+   *  last position, so the orbit starts from here without a jump. */
+  private onTouchMove = (event: PointerEvent): void => {
+    const slop = this.orbitSlop;
+    if (!slop || slop.pointerId !== event.pointerId) return;
+    if (Math.hypot(event.clientX - slop.x, event.clientY - slop.y) < ORBIT_SLOP_PX) return;
+    this.orbitSlop = undefined;
+    this.applyOneFinger();
+  };
 
   private onTouchFilter = (event: PointerEvent): void => {
     // fingers cover less ground than a mouse: pan quicker for touch
@@ -197,19 +220,36 @@ export class Viewport {
       }
       if (this.touchesDown.size === 0 && this.touchWantedByTool?.(event)) {
         this.toolTouch = event.pointerId;
-        this.applyOneFinger();
+      } else if (this.touchesDown.size === 0) {
+        this.orbitSlop = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+      } else {
+        this.orbitSlop = undefined; // two fingers: pinch / pan as usual
       }
+      this.applyOneFinger();
       this.touchesDown.add(event.pointerId);
+      this.cameraTouches.add(event.pointerId);
     }
   };
 
   private onPenUp = (event: PointerEvent): void => {
     this.pensDown.delete(event.pointerId);
     this.touchesDown.delete(event.pointerId);
-    if (event.pointerId === this.toolTouch) {
-      this.toolTouch = undefined;
+    if (event.pointerId === this.toolTouch || event.pointerId === this.orbitSlop?.pointerId) {
+      if (event.pointerId === this.toolTouch) this.toolTouch = undefined;
+      if (event.pointerId === this.orbitSlop?.pointerId) this.orbitSlop = undefined;
       this.applyOneFinger();
     }
+    if (this.cameraTouches.delete(event.pointerId) && this.cameraTouches.size === 0 && this.touchCameraActive) {
+      this.touchCameraActive = false;
+      this.emitCameraActivity();
+    }
+  };
+
+  /** The camera moved while fingers it sees are down: they're driving it. */
+  private onControlsUpdate = (): void => {
+    if (this.cameraTouches.size === 0 || this.touchCameraActive) return;
+    this.touchCameraActive = true;
+    this.emitCameraActivity();
   };
 
   /** Notifies when the user starts/stops driving the camera (drag with a
@@ -221,7 +261,7 @@ export class Viewport {
   }
 
   private emitCameraActivity(): void {
-    const active = this.cameraPointerActive || this.wheelActive;
+    const active = this.cameraPointerActive || this.wheelActive || this.touchCameraActive;
     if (active === this.cameraActivityReported) return;
     this.cameraActivityReported = active;
     for (const listener of this.cameraActivityListeners) listener(active);
@@ -270,6 +310,8 @@ export class Viewport {
     this.container.removeEventListener("pointerdown", this.onTouchFilter, { capture: true });
     window.removeEventListener("pointerup", this.onPenUp);
     window.removeEventListener("pointercancel", this.onPenUp);
+    window.removeEventListener("pointermove", this.onTouchMove);
+    this.controls.removeEventListener("update", this.onControlsUpdate);
     this.resizeObserver.disconnect();
     this.controls.dispose();
     this.renderer.dispose();
@@ -289,6 +331,9 @@ export class Viewport {
 
   private onResize(): void {
     const width = this.container.clientWidth;
+    // hidden (e.g. the reference view closed): keep the last size; the
+    // observer fires again when it comes back
+    if (width === 0) return;
     const height = Math.max(this.container.clientHeight, 1);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();

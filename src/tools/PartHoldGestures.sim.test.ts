@@ -112,5 +112,14 @@ describe("PartHoldGestures (simulated touches)", () => {
     win.dispatchEvent(Object.assign(new Event("pointerup"), { pointerId: 1 }));
     move(2, { clientX: start.clientX, clientY: start.clientY - 300 });
     expect(doc.getStroke(strokes[1].id)!.transform.position.x).toBeCloseTo(spread, 6);
+    win.dispatchEvent(Object.assign(new Event("pointerup"), { pointerId: 2 }));
+
+    // hold the same part again and pull: it spreads further
+    now += 1000;
+    expect(down(3, px(new THREE.Vector3(-2, 0, 0)), true)).toBe(false);
+    now += 400;
+    expect(down(4, start, false)).toBe(true);
+    move(4, { clientX: start.clientX, clientY: start.clientY - 200 });
+    expect(doc.getStroke(strokes[1].id)!.transform.position.x).toBeGreaterThan(spread + 0.5);
   });
 });

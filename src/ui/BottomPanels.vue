@@ -308,6 +308,7 @@ const headerTooltips: Record<PanelName, string> = {
   /* opens small (a fixed share of the screen), shrinks if space runs out,
      scrolls inside */
   flex: 0 1 26vh;
+  flex: 0 1 26dvh;
   background: #ffffff;
   border-radius: 12px;
   margin-top: 6px;

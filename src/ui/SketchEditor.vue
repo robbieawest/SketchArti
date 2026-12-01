@@ -66,7 +66,7 @@
                 aria-label="Manipulate"
                 :aria-checked="fingerMode === 'manipulate'"
                 :class="{ active: fingerMode === 'manipulate' }"
-                title="Manipulate — tap strokes or grid lines to anchor the plane; hold an axis, the border or the centre and drag with another finger to move it; drag elsewhere to orbit"
+                title="Manipulate — tap strokes or grid lines to place position anchors; hold an axis, the bezel or the centre and drag with another finger to rotate or translate it; drag empty space to orbit"
                 @click="setFingerMode('manipulate')"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -188,7 +188,7 @@
                 aria-label="Move plane"
                 :aria-checked="poseMode === 'manipulate'"
                 :class="{ active: poseMode === 'manipulate' }"
-                title="Move plane — tap strokes or grid lines to anchor the plane; hold an axis, the border or the centre and drag with another finger to move it. Parts can't be touched in this mode."
+                title="Move plane — tap strokes or grid lines to place position anchors; hold an axis, the bezel or the centre and drag with another finger to rotate or translate it. Parts can't be touched in this mode."
                 @click="setPoseMode('manipulate')"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -202,7 +202,7 @@
                 aria-label="Pose"
                 :aria-checked="poseMode === 'pose'"
                 :class="{ active: poseMode === 'pose' }"
-                title="Pose — drag parts with your fingers; hold a plane handle and drag a part to pose it along the plane"
+                title="Pose — hold an ancestor part and drag a descendant (1 finger: FK, 2 fingers: IK); hold a plane axis, bezel or centre and drag a part for IK constrained by the plane"
                 @click="setPoseMode('pose')"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -223,7 +223,7 @@
                 aria-label="Move plane"
                 :aria-checked="rigMode === 'manipulate'"
                 :class="{ active: rigMode === 'manipulate' }"
-                title="Move plane — tap strokes or grid lines to anchor the plane; hold an axis, the border or the centre and drag with another finger to move it. Sketches can't be touched in this mode."
+                title="Move plane — tap strokes or grid lines to place position anchors; hold an axis, the bezel or the centre and drag with another finger to rotate or translate it. Sketches can't be touched in this mode."
                 @click="setRigMode('manipulate')"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -237,7 +237,7 @@
                 aria-label="Rig"
                 :aria-checked="rigMode === 'rig'"
                 :class="{ active: rigMode === 'rig' }"
-                title="Rig — the plane stays put; hold an axis, the border or the centre and drag a part to set its joint; drag from a parent part to a child to connect them"
+                title="Rig — the plane stays put; hold an axis, the bezel or the centre and drag a part repeatedly to create its joint; drag from a parent part to a child part to connect them"
                 @click="setRigMode('rig')"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -573,9 +573,9 @@ const HOLD_LABELS: Record<MarkKind, string> = {
   remove: "Unsegment",
 };
 const HOLD_TITLES: Record<MarkKind, string> = {
-  erase: "Erase — hold, and squiggle over strokes with your other hand (squiggle again to unmark); let go to erase them",
-  add: "Segment — hold, and squiggle over strokes with your other hand (squiggle again to unmark); let go to add them to the active part",
-  remove: "Unsegment — hold, and squiggle over strokes with your other hand (squiggle again to unmark); let go to take them out of their part",
+  erase: "Erase — hold, and squiggle over strokes with your other hand (squiggle over a marked stroke again to unmark it); let go to erase them",
+  add: "Add to part — hold, and squiggle over strokes with your other hand (squiggle over a marked stroke again to unmark it); let go to add them to the active part",
+  remove: "Remove from part — hold, and squiggle over strokes with your other hand (squiggle over a marked stroke again to unmark it); let go to remove them from their part",
 };
 const holdKind = ref<MarkKind | null>(null);
 /** SVG `points` strings of the marking squiggles in progress. */
@@ -657,9 +657,9 @@ const holdButtons = computed<MarkKind[]>(() =>
 );
 
 const RIG_LABELS: Record<string, string> = {
-  hinge: "hinge",
-  axisSlide: "slider along the axis",
-  planeSlide: "slider in the plane",
+  hinge: "hinge joint",
+  axisSlide: "linear slider (along the axis)",
+  planeSlide: "linear slider (on the plane)",
   ball: "ball joint",
 };
 
@@ -675,7 +675,7 @@ const HOLD_TIPS: Record<MarkKind, HelpTip> = {
     title: "Erase",
     items: [
       ["Squiggle over strokes", "marks them red"],
-      ["Squiggle again", "unmarks"],
+      ["Squiggle over a marked stroke again", "unmarks it"],
       ["Let go of the button", "erases the marked strokes"],
     ],
   },
@@ -683,25 +683,25 @@ const HOLD_TIPS: Record<MarkKind, HelpTip> = {
     title: "Add to part",
     items: [
       ["Squiggle over strokes", "marks them"],
-      ["Squiggle again", "unmarks"],
-      ["Let go of the button", "adds them to the active part"],
+      ["Squiggle over a marked stroke again", "unmarks it"],
+      ["Let go of the button", "adds the marked strokes to the active part"],
     ],
   },
   remove: {
-    title: "Take out of part",
+    title: "Remove from part",
     items: [
       ["Squiggle over strokes", "marks them"],
-      ["Squiggle again", "unmarks"],
-      ["Let go of the button", "takes them out of their part"],
+      ["Squiggle over a marked stroke again", "unmarks it"],
+      ["Let go of the button", "removes the marked strokes from their part"],
     ],
   },
 };
 
 const PLANE_TIPS: [string, string][] = [
-  ["Tap a stroke or grid line", "anchors the plane there; two taps put the blue axis through both points"],
+  ["Tap a stroke or grid line", "places a position anchor the plane passes through; with two anchors the blue axis runs through both"],
   ["Tap an anchor", "removes it"],
-  ["Hold an axis, the border or the centre, drag with 1–2 more fingers", "moves the plane"],
-  ["Drag elsewhere", "orbits; two fingers pan and zoom"],
+  ["Hold an axis, the bezel or the centre, drag with 1–2 more fingers", "rotates or translates the plane"],
+  ["Drag empty space", "orbits the camera; two fingers pan and zoom"],
 ];
 
 const helpTip = computed<HelpTip | null>(() => {
@@ -714,19 +714,19 @@ const helpTip = computed<HelpTip | null>(() => {
               title: "Rigging · Move plane",
               items: [
                 ...PLANE_TIPS,
-                ["Put the plane on the joint", "then switch to Rig (hinge icon)"],
+                ["Place the plane where the joint should be", "then switch to Rig (hinge icon)"],
               ],
             }
           : {
               title: "Rigging · Rig",
               items: [
-                ["Tap a part", "selects its joint; the plane moves onto it (tap empty space to get your plane back)"],
-                ["Drag from a parent part to a child", "connects them"],
-                ["Hold an axis, drag a part", "hinge about that axis; with 2 fingers, a slider along it"],
-                ["Hold the border, drag a part", "slider in the plane"],
-                ["Hold the centre, drag a part", "ball joint"],
-                ["Drag again", "the furthest you go (red) becomes the range"],
-                ["Let go of the handle", "done; Undo steps back"],
+                ["Tap a part", "selects the joint that moves it; the plane moves onto the joint (tap empty space to get your plane back)"],
+                ["Drag from a parent part to a child part", "connects them (kinematic pair)"],
+                ["Hold an axis, drag a part repeatedly", "hinge joint about the axis; with 2 fingers, a linear slider along it"],
+                ["Hold the bezel, drag a part repeatedly", "linear slider on the plane"],
+                ["Hold the centre, drag a part repeatedly", "ball joint"],
+                ["Each drag", "extends the joint's range of motion (red)"],
+                ["Let go of the axis, bezel or centre", "the joint is set; Undo steps back"],
               ],
             };
       }
@@ -752,7 +752,7 @@ const helpTip = computed<HelpTip | null>(() => {
         title: "Rigging · Axis",
         items: [
           ["T", "moves the pivot"],
-          ["R", "aims the arrow"],
+          ["R", "rotates the joint axis"],
           ["Arm a motion in the panel", "then drag to demonstrate its range"],
         ],
       };
@@ -771,8 +771,8 @@ const helpTip = computed<HelpTip | null>(() => {
               ["One finger", "draws"],
               ["Two fingers", "pan and zoom"],
               ["Three fingers", "orbit"],
-              ["Hold the erase button", "and squiggle to erase"],
-              ["Hold a part, then drag outward on empty space with another finger", "explodes the others away from it"],
+              ["Hold the erase button, squiggle over strokes", "erases them when you let go"],
+              ["Hold a part, drag outward on empty space with another finger", "exploded view: the other parts move apart from the held one"],
               ["Hand icon", "switches to moving the plane"],
             ],
           }
@@ -780,7 +780,7 @@ const helpTip = computed<HelpTip | null>(() => {
             title: "Draw · Move plane",
             items: [
               ...PLANE_TIPS,
-              ["Hold a part, then drag outward on empty space with another finger", "explodes the others away from it"],
+              ["Hold a part, drag outward on empty space with another finger", "exploded view: the other parts move apart from the held one"],
             ],
           };
     case "segment":
@@ -790,9 +790,10 @@ const helpTip = computed<HelpTip | null>(() => {
           ["Active part", activePart.value?.name ?? "none"],
           ...(touchUi.value
             ? ([
-                ["Hold + or −, squiggle", "adds strokes to the active part / takes them out"],
-                ["Hold a part, then drag outward on empty space with another finger", "explodes the other parts away from it"],
-                ["Collapse (top right)", "puts them back"],
+                ["Hold + and squiggle over strokes", "adds them to the active part"],
+                ["Hold − and squiggle over strokes", "removes them from their part"],
+                ["Hold a part, drag outward on empty space with another finger", "exploded view: the other parts move apart from the held one"],
+                ["Collapse (top right)", "returns every part to its place"],
               ] as [string, string][])
             : []),
         ],
@@ -803,7 +804,7 @@ const helpTip = computed<HelpTip | null>(() => {
             title: "Select",
             items: [
               ["Tap a stroke", "selects it"],
-              ["Hold a part, then drag outward on empty space with another finger", "explodes the other parts away from it"],
+              ["Hold a part, drag outward on empty space with another finger", "exploded view: the other parts move apart from the held one"],
             ],
           }
         : null;
@@ -812,18 +813,19 @@ const helpTip = computed<HelpTip | null>(() => {
       return poseMode.value === "manipulate"
         ? {
             title: "Posing · Move plane",
-            items: [...PLANE_TIPS, ["Then", "switch to Pose to pose along the plane"]],
+            items: [...PLANE_TIPS, ["Then", "switch to Pose to pose with the plane as a constraint"]],
           }
         : {
             title: "Posing",
             items: [
-              ["Drag a part", "turns its joint; the spot you grabbed follows your finger"],
-              ["Fingers on several parts", "pose them all at once"],
-              ["Hold a part, drag a part it carries", "only the joints below the held part move"],
-              ["Two fingers on one part", "moves every joint up to the held part (or the root) together"],
-              ["Hold a plane axis, drag a part", "it turns about that axis; with 2 fingers, slides along it"],
-              ["Hold the plane border / centre, drag a part", "it moves parallel to the plane / orbits the centre"],
-              ["Drag empty space", "orbits; two fingers pan and zoom"],
+              ["Hold an ancestor part, drag a descendant part with 1 finger", "FK: actuates the one joint that moves the descendant"],
+              ["… with 2 fingers", "IK: actuates all the joints connecting the two parts"],
+              ["Drag parts with several fingers, one per part", "FK: actuates each part's joint at the same time"],
+              ["Drag a part with 1 finger (nothing held)", "FK: actuates its joint; the point you grabbed follows your finger"],
+              ["Hold a plane axis, drag a part", "IK: the part rotates about the axis; with 2 fingers it translates along it"],
+              ["Hold the plane bezel, drag a part", "IK: the part translates on the plane; with 2 fingers it also rotates on it"],
+              ["Hold the plane centre, drag a part", "IK: the part orbits about the centre; with 2 fingers it also spins"],
+              ["Drag empty space", "orbits the camera; two fingers pan and zoom"],
             ],
           };
     case "none":
@@ -832,9 +834,9 @@ const helpTip = computed<HelpTip | null>(() => {
             title: "Exploded",
             items: [
               touchUi.value
-                ? ["Hold a part, then drag outward on empty space with another finger", "spreads the others further"]
+                ? ["Hold a part, drag outward on empty space with another finger", "moves the other parts further apart"]
                 : ["Drag away from the model's centre", "spreads the parts further"],
-              ["Collapse (top right)", "puts them back"],
+              ["Collapse (top right)", "returns every part to its place"],
             ],
           }
         : null;
@@ -927,7 +929,11 @@ onMounted(() => {
   explodeTool = new ExplodeTool(viewport, doc, undoStack);
   partHold = new PartHoldGestures(viewport, doc, strokeRenderer, explodeTool);
   partHold.enabled = explodeByHold;
-  partHold.onExploded = () => emit("panel", "segmenting", "touch-explode");
+  partHold.onExploded = () => {
+    emit("panel", "segmenting", "touch-explode", { exploded: doc.exploded });
+    // pulled all the way back in: nothing left to collapse
+    if (!doc.exploded) explodeMode.value = false;
+  };
   partHold.onRefused = () => flash("Exploding needs at least two parts: make parts in the Parts tab first");
   touchPoser = new TouchPoser(viewport, surface, planeWidget, doc, undoStack, strokeRenderer);
   touchPoser.onPosed = (detail) => emit("panel", "posing", "touch-pose", detail);
@@ -1239,7 +1245,7 @@ function flash(message: string): void {
 const RIG_REFUSALS: Record<RigRefusal, string> = {
   exploded: "Collapse the parts first: joints are rigged at the original placement",
   "no-parent": "Connect this part to its parent first: drag from the parent part to this one",
-  "curved-slider": "Holding the border with two fingers would be a curved slider, which isn't supported: drag with one finger",
+  "curved-slider": "Bezel + 2 fingers would make a curved slider, which isn't supported here: drag with 1 finger",
 };
 watch([touchUi, fingerMode, activeTool, rigMode, poseMode], applyTouchState);
 

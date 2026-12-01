@@ -47,6 +47,9 @@ defineEmits<{ close: [] }>();
   flex-direction: column;
   width: min(980px, calc(100vw - 48px));
   max-height: calc(100vh - 48px);
+  /* iPad Safari: 100vh is the height without the browser bars, so the
+     popup's bottom fell off screen; dvh is what's actually visible */
+  max-height: calc(100dvh - 48px);
   border-radius: 14px;
   background: #ffffff;
   box-shadow: 0 8px 40px rgba(0, 0, 0, 0.25);
@@ -87,8 +90,26 @@ h2 {
 
 .content {
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 18px 24px 24px;
   line-height: 1.5;
   user-select: text;
+}
+
+/* short screens (iPad landscape, phones): less margin around the popup */
+@media (max-height: 820px) {
+  .popup {
+    width: min(980px, calc(100vw - 24px));
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+  }
+
+  header {
+    padding: 10px 16px;
+  }
+
+  .content {
+    padding: 12px 18px 18px;
+  }
 }
 </style>

@@ -37,8 +37,9 @@ import type { Viewport } from "../engine/Viewport";
 import type { CanvasSurface } from "../engine/CanvasSurface";
 import type { HoldTarget, SketchPlaneWidget } from "../engine/SketchPlaneWidget";
 import type { HighlightKind, StrokeRenderer } from "../engine/StrokeRenderer";
-import { collectPickables, MARK_TOLERANCE_PX } from "../engine/picking";
+import { collectPickables } from "../engine/picking";
 import { pickStrokeAnchor } from "../engine/anchorPicking";
+import { strokesRadius } from "../core/geometry";
 import { PlaneManipulator, type HoldDrag } from "./PlaneManipulator";
 import { FollowRotateDrag } from "./followDrag";
 import { DofDrag } from "./dofDrag";
@@ -47,7 +48,7 @@ import { TapDetector, anchorTap, type AnchorTapResult } from "./anchorTap";
 
 /** "manipulate": holds move the plane and taps anchor it, parts can't be
  *  touched; "pose": fingers pose parts, and a held plane handle constrains
- *  the pose (Fig. 14e–f). */
+ *  the pose (§3.6). */
 export type PoseTouchMode = "manipulate" | "pose";
 
 const ROTATIONAL: JointDofName[] = ["twist", "swingU", "swingV"];
@@ -86,7 +87,21 @@ interface IkDrag {
   target: (fingersPx: THREE.Vector2[]) => THREE.Vector3 | undefined;
   /** Fingers' positions for `target` (plane-held drags track their own). */
   fingersPx?: THREE.Vector2[];
+  /** Two-finger IK on a part: the part, and a re-anchor for when fingers
+   *  lift or land again, so the grabbed point carries on without a jump. */
+  partId?: string;
+  rebase?: (fingersPx: THREE.Vector2[]) => void;
+  /** A second point of the same part with its own target, so the IK also
+   *  turns the part (two fingers on the bezel or centre). */
+  second?: { restPoint: Vec3; target: (fingersPx: THREE.Vector2[]) => THREE.Vector3 | undefined };
 }
+
+/** A finger landing this close (CSS px) to the one left of a two-finger
+ *  IK drag rejoins it, even off the part: dragging often lifts a finger. */
+const IK_REJOIN_PX = 90;
+/** Finger reach for posing (CSS px to a stroke's centre line); a little
+ *  wider than the stroke pick (12 px). */
+const POSE_REACH_PX = 22;
 
 type Drag = FkDrag | IkDrag;
 
@@ -102,11 +117,15 @@ type Drag = FkDrag | IkDrag;
  *   descendant moves only the joints below the held part (Fig. 14a–b);
  * - a second finger on the same part solves every movable joint between it
  *   and the nearest held ancestor (or the root) so the grabbed point
- *   follows the two fingers (IK, Fig. 14d);
+ *   follows the two fingers (IK, Fig. 14d). It stays IK until the last of
+ *   them lifts: one finger lifting carries on with the other, and a finger
+ *   landing again nearby rejoins (dragging often lifts a finger);
  * - holding a sketch plane handle and dragging a part solves the chain to
- *   the root with the grabbed point constrained by the plane (Fig. 14e–f):
- *   axis = turns about it (1 finger) or slides along it (2), border = moves
- *   parallel to the plane, centre = orbits it.
+ *   the root with the grabbed point constrained by the plane (§3.6; Fig.
+ *   14e–f shows the bezel + 1 finger case):
+ *   axis = rotates about it (1 finger) or translates along it (2); bezel =
+ *   translates on the plane (2 fingers: and rotates); centre = orbits it
+ *   (2 fingers: and spins) — see `constrainedMotion`.
  *
  * One touch session (first finger down → last up) is one undo step.
  * Posing needs a collapsed sketch.
@@ -144,6 +163,8 @@ export class TouchPoser {
   ) {
     this.manipulator = new PlaneManipulator(viewport, surface, widget);
     this.manipulator.enabled = () => widget.active;
+    // in Pose mode a finger on a part poses it, even over a plane handle
+    this.manipulator.yieldsTo = (px) => this.mode === "pose" && !!this.partAt(px);
     this.manipulator.dragOverride = (hold, landings, now) => this.planeDrag(hold, landings, now);
     this.manipulator.onTap = (event) => this.tapAnchor(event, false);
     this.taps = new TapDetector((event) => this.tapAnchor(event, true));
@@ -206,6 +227,21 @@ export class TouchPoser {
     this.beginSession();
     this.highlightPart(hit.partId);
 
+    // a finger landing again on a two-finger IK that lost one: rejoin it
+    const rejoin = this.drags.find(
+      (d): d is IkDrag =>
+        d.kind === "ik" &&
+        !!d.rebase &&
+        d.fingers.length === 1 &&
+        (d.partId === hit.partId ||
+          (this.fingers.get(d.fingers[0])?.px.distanceTo(px) ?? Infinity) <= IK_REJOIN_PX),
+    );
+    if (rejoin) {
+      rejoin.fingers.push(event.pointerId);
+      rejoin.rebase!(this.fingerPositions(rejoin.fingers));
+      return true;
+    }
+
     // a second finger on a part another finger is on: IK between them
     const other = [...this.fingers.entries()].find(
       ([id, f]) => id !== event.pointerId && f.partId === hit.partId,
@@ -231,26 +267,23 @@ export class TouchPoser {
 
   private onPointerUp = (event: PointerEvent): void => {
     if (!this.fingers.delete(event.pointerId)) return;
-    const before = this.drags;
-    this.drags = before.filter(
-      (d) => !(d.kind === "fk" ? d.finger === event.pointerId : d.fingers.includes(event.pointerId)),
-    );
-    // a finger left over from a two-finger IK carries on as FK, from
-    // where the part is now
-    for (const d of before) {
-      if (d.kind !== "ik" || !d.fingers.includes(event.pointerId)) continue;
-      for (const id of d.fingers) {
-        const finger = this.fingers.get(id);
-        if (id === event.pointerId || !finger) continue;
-        const hit = this.partAt(finger.px);
-        if (!hit || hit.partId !== finger.partId) continue; // slipped off: just holds
-        finger.grab = hit.point;
-        const fk = this.startFk(id);
-        if (fk) this.drags.push(fk);
-      }
-    }
+    const id = event.pointerId;
+    this.drags = this.drags.filter((d) => {
+      if (d.kind === "fk") return d.finger !== id;
+      if (!d.fingers.includes(id)) return true;
+      // a two-finger IK keeps going on the finger that's left (and takes a
+      // finger back if one lands again); it ends with its last finger
+      d.fingers = d.fingers.filter((f) => f !== id);
+      if (d.fingers.length === 0) return false;
+      d.rebase?.(this.fingerPositions(d.fingers));
+      return true;
+    });
     if (this.fingers.size === 0 && this.planeHoldDrags === 0) this.endSession();
   };
+
+  private fingerPositions(ids: number[]): THREE.Vector2[] {
+    return ids.map((f) => this.fingers.get(f)?.px).filter((p): p is THREE.Vector2 => !!p);
+  }
 
   /** Joints at or above a part some other finger holds stay put: the held
    *  part mustn't move. */
@@ -328,25 +361,41 @@ export class TouchPoser {
     const grab = a.grab.clone();
     const facing = view.camera.getWorldDirection(new THREE.Vector3());
     const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(facing, grab);
-    const mid = (f: THREE.Vector2[]) => f[0].clone().add(f[1]).multiplyScalar(0.5);
-    const start = rayAt(mid([a.px, b.px]), view).intersectPlane(plane, new THREE.Vector3());
-    const offset = start ? grab.clone().sub(start) : new THREE.Vector3();
+    // the grabbed point follows the fingers' centroid (one or two fingers)
+    const centroid = (f: THREE.Vector2[]) =>
+      f.reduce((sum, p) => sum.add(p), new THREE.Vector2()).divideScalar(f.length);
+    const onPlane = (f: THREE.Vector2[]) =>
+      f.length ? rayAt(centroid(f), view).intersectPlane(plane, new THREE.Vector3()) ?? undefined : undefined;
+    const start = onPlane([a.px, b.px]);
+    let offset = start ? grab.clone().sub(start) : new THREE.Vector3();
+    let last = grab.clone();
     const deltas = computePartDeltas(joints);
     this.session!.ik = true;
     return {
       kind: "ik",
       fingers: [first, second],
       chain,
+      partId: a.partId,
       restPoint: rigidApplyPoint(rigidInvert(deltas.get(a.partId) ?? identityRigid()), {
         x: grab.x,
         y: grab.y,
         z: grab.z,
       }),
-      target: (f) => rayAt(mid(f), view).intersectPlane(plane, new THREE.Vector3())?.add(offset),
+      target: (f) => {
+        const p = onPlane(f);
+        if (!p) return undefined;
+        last = p.add(offset);
+        return last.clone();
+      },
+      // fingers changed: keep the target where it is, follow from here
+      rebase: (f) => {
+        const p = onPlane(f);
+        if (p) offset = last.clone().sub(p);
+      },
     };
   }
 
-  // --- a held plane handle constrains the pose (Fig. 14e–f) ---
+  // --- a held plane handle constrains the pose (§3.6, Fig. 14e–f) ---
 
   private planeDrag(hold: HoldTarget, landings: THREE.Vector2[], now: THREE.Vector2[]): HoldDrag | undefined {
     if (this.mode === "manipulate") return undefined; // move the plane
@@ -370,20 +419,29 @@ export class TouchPoser {
       quaternion: this.surface.mesh.quaternion.clone(),
     };
     const grab = hit.point.clone();
-    const target = this.constrainedTarget(hold, now, grab, mesh, view);
+    const motion = this.constrainedMotion(hold, now, grab, mesh, view);
     const deltas = computePartDeltas(joints);
+    const toRest = rigidInvert(deltas.get(hit.partId) ?? identityRigid());
+    const rest = (p: THREE.Vector3) => rigidApplyPoint(toRest, { x: p.x, y: p.y, z: p.z });
     const drag: IkDrag = {
       kind: "ik",
       fingers: [],
       chain,
-      restPoint: rigidApplyPoint(rigidInvert(deltas.get(hit.partId) ?? identityRigid()), {
-        x: grab.x,
-        y: grab.y,
-        z: grab.z,
-      }),
-      target,
+      restPoint: rest(grab),
+      target: (f) => motion(f)?.(grab),
       fingersPx: now.map((p) => p.clone()),
     };
+    // two fingers on the bezel or centre also turn the part: a second point
+    // of it, beside the grab, pins the turn (the IK solves points only)
+    if (now.length >= 2 && hold.kind !== "axis") {
+      const side =
+        hold.kind === "bezel"
+          ? axisDirection(mesh.quaternion, 0)
+          : new THREE.Vector3(1, 0, 0).applyQuaternion(view.camera.quaternion);
+      const reach = Math.max(strokesRadius(this.doc.strokesInPart(hit.partId)) * 0.6, 0.05);
+      const second = grab.clone().addScaledVector(side, reach);
+      drag.second = { restPoint: rest(second), target: (f) => motion(f)?.(second) };
+    }
     this.drags.push(drag);
     this.planeHoldDrags++;
     return {
@@ -399,39 +457,74 @@ export class TouchPoser {
     };
   }
 
-  /** Where the grabbed point goes for the fingers, constrained by the held
-   *  handle: about/along the axis, parallel to the plane, or around the
-   *  centre. */
-  private constrainedTarget(
+  /**
+   * How the dragged part moves for the fingers, constrained by the held
+   * handle (§3.6), as a map from a point of the part to where it goes:
+   *
+   * | hold   | 1 finger                       | 2 fingers                         |
+   * |--------|--------------------------------|-----------------------------------|
+   * | axis   | rotates about the axis line    | translates along the axis         |
+   * | bezel  | translates on the plane        | translates and rotates on it      |
+   * | centre | orbits about the centre        | orbits and spins about the centre |
+   *
+   * Rotations with two fingers follow the fingers' turn on screen.
+   */
+  private constrainedMotion(
     hold: HoldTarget,
     start: THREE.Vector2[],
     grab: THREE.Vector3,
     plane: { position: THREE.Vector3; quaternion: THREE.Quaternion },
     view: GestureView,
-  ): (fingers: THREE.Vector2[]) => THREE.Vector3 | undefined {
+  ): (fingers: THREE.Vector2[]) => ((p: THREE.Vector3) => THREE.Vector3) | undefined {
     const center = plane.position.clone();
     const two = start.length >= 2;
     const at = (f: THREE.Vector2[]) => (f.length >= 2 ? f[0].clone().add(f[1]).multiplyScalar(0.5) : f[0]);
+    // the fingers' turn on screen since the start (counterclockwise +)
+    const pairAngle = (f: THREE.Vector2[]) => Math.atan2(-(f[1].y - f[0].y), f[1].x - f[0].x);
+    const startAngle = two ? pairAngle(start) : 0;
+    const turned = (f: THREE.Vector2[]) => {
+      if (!two || f.length < 2) return 0;
+      let a = pairAngle(f) - startAngle;
+      while (a > Math.PI) a -= 2 * Math.PI;
+      while (a < -Math.PI) a += 2 * Math.PI;
+      return a;
+    };
+    const cameraPos = new THREE.Vector3().setFromMatrixPosition(view.camera.matrixWorld);
+    const toViewer = cameraPos.clone().sub(center).normalize();
     switch (hold.kind) {
       case "axis": {
         const axis = axisDirection(plane.quaternion, hold.axis);
         if (two) {
           const slide = new SlideDrag(axis, grab, start, view);
-          return (f) => grab.clone().addScaledVector(axis, slide.distance(f));
+          return (f) => {
+            const t = slide.distance(f);
+            return (p) => p.clone().addScaledVector(axis, t);
+          };
         }
         const follow = new FollowRotateDrag(center, axis, grab, view);
-        return (f) => follow.pointAt(follow.update(f[0]));
+        return (f) => {
+          const turn = new THREE.Quaternion().setFromAxisAngle(axis, follow.update(f[0]));
+          return (p) => p.clone().sub(center).applyQuaternion(turn).add(center);
+        };
       }
       case "bezel": {
-        // move parallel to the plane, through the grabbed point
-        const parallel = new THREE.Plane().setFromNormalAndCoplanarPoint(planeNormal(plane.quaternion), grab);
+        // translate parallel to the plane (through the grabbed point); with
+        // two fingers also rotate about the plane normal, around the grab
+        const normal = planeNormal(plane.quaternion);
+        const parallel = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, grab);
         const from = hitPlane(at(start), parallel, view);
+        const sign = normal.dot(toViewer) >= 0 ? 1 : -1;
         return (f) => {
           const to = hitPlane(at(f), parallel, view);
-          return from && to ? grab.clone().add(to.sub(from)) : undefined;
+          if (!from || !to) return undefined;
+          const move = to.sub(from);
+          const turn = new THREE.Quaternion().setFromAxisAngle(normal, sign * turned(f));
+          return (p) => p.clone().sub(grab).applyQuaternion(turn).add(grab).add(move);
         };
       }
       case "center": {
+        // orbit on the sphere through the grab; with two fingers also spin
+        // about the view axis through the centre
         const radius = Math.max(grab.distanceTo(center), 1e-3);
         const sphere = new THREE.Sphere(center, radius);
         const onSphere = (px: THREE.Vector2) => {
@@ -442,10 +535,11 @@ export class TouchPoser {
           return p.sub(center).normalize();
         };
         const from = onSphere(at(start));
-        const g = grab.clone().sub(center);
         return (f) => {
-          const turn = new THREE.Quaternion().setFromUnitVectors(from, onSphere(at(f)));
-          return center.clone().add(g.clone().applyQuaternion(turn));
+          const orbit = new THREE.Quaternion().setFromUnitVectors(from, onSphere(at(f)));
+          const spin = new THREE.Quaternion().setFromAxisAngle(toViewer, turned(f));
+          const turn = spin.multiply(orbit);
+          return (p) => p.clone().sub(center).applyQuaternion(turn).add(center);
         };
       }
     }
@@ -508,8 +602,17 @@ export class TouchPoser {
       if (fingersPx.length === 0) continue;
       const target = d.target(fingersPx as THREE.Vector2[]);
       if (!target) continue;
-      const solved = solveIK(joints, d.chain, pose, d.restPoint, { x: target.x, y: target.y, z: target.z });
-      for (const [id, v] of solved) pose.set(id, v);
+      const secondTarget = d.second?.target(fingersPx as THREE.Vector2[]);
+      // with a second point, alternate between the two so both settle
+      const rounds = secondTarget ? 4 : 1;
+      for (let i = 0; i < rounds; i++) {
+        for (const [id, v] of solveIK(joints, d.chain, pose, d.restPoint, vec3(target))) pose.set(id, v);
+        if (secondTarget && d.second) {
+          for (const [id, v] of solveIK(joints, d.chain, pose, d.second.restPoint, vec3(secondTarget))) {
+            pose.set(id, v);
+          }
+        }
+      }
     }
     this.apply(pose);
   }
@@ -604,8 +707,11 @@ export class TouchPoser {
       px,
       view.size,
       view.camera,
-      collectPickables(this.viewport, this.doc, this.strokeRenderer),
-      MARK_TOLERANCE_PX.touch,
+      // parts only: a loose stroke nearer the finger mustn't hide one
+      collectPickables(this.viewport, this.doc, this.strokeRenderer).filter(
+        (s) => this.doc.getStroke(s.id)?.partId !== undefined,
+      ),
+      POSE_REACH_PX,
     );
     const partId = hit?.strokeId ? this.doc.getStroke(hit.strokeId)?.partId : undefined;
     return partId && hit ? { partId, point: new THREE.Vector3(hit.point.x, hit.point.y, hit.point.z) } : undefined;
@@ -625,4 +731,8 @@ export class TouchPoser {
 
 function movable(joint: Joint): boolean {
   return JOINT_DOF_NAMES.some((d) => dofUnlocked(joint.dofs[d]));
+}
+
+function vec3(v: THREE.Vector3): Vec3 {
+  return { x: v.x, y: v.y, z: v.z };
 }

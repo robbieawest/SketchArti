@@ -153,6 +153,9 @@ export class ExplodeTool {
    *  relative to the held part's, so the held part stays put). */
   private heldOffsets?: Map<string, Vec3>;
   private heldAmount = 0;
+  /** How far this touch may pull back in (≤ 0): until the first part is
+   *  back at its place along its pull direction, never past it. */
+  private heldMin = 0;
 
   /**
    * Start spreading the parts away from `partId`, which stays where it is
@@ -172,15 +175,27 @@ export class ExplodeTool {
     this.baseOffsets = layout.offsets;
     this.beginAdjust();
     this.heldAmount = 0;
+    // pulling back in is allowed while every moving part still has spread
+    // left along its direction
+    let room = Infinity;
+    for (const [id, dir] of relative) {
+      const lengthSq = dir.x * dir.x + dir.y * dir.y + dir.z * dir.z;
+      if (lengthSq < 1e-12) continue; // the held part doesn't move
+      const offset = this.baselineOffsets.get(id) ?? { x: 0, y: 0, z: 0 };
+      const along = (offset.x * dir.x + offset.y * dir.y + offset.z * dir.z) / lengthSq;
+      room = Math.min(room, Math.max(along, 0));
+    }
+    this.heldMin = Number.isFinite(room) ? -room : 0;
     return true;
   }
 
-  /** Spread by `amount` (≥ 0; 1 = the standard spread) beyond where this
-   *  touch started. */
+  /** Spread by `amount` (1 = the standard spread) beyond where this touch
+   *  started; negative pulls the parts back in, at most until they're back
+   *  in place. */
   updateHeld(amount: number): void {
     const relative = this.heldOffsets;
     if (!relative) return;
-    const delta = Math.min(Math.max(amount, 0), MAX_FACTOR);
+    const delta = Math.min(Math.max(amount, this.heldMin), MAX_FACTOR);
     this.heldAmount = delta;
     for (const [strokeId, baseline] of this.baselineTransforms) {
       const dir = relative.get(this.strokeParts.get(strokeId)!)!;

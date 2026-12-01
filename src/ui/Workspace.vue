@@ -30,8 +30,9 @@
 
     <div ref="splitEl" class="split">
       <section
+        v-show="!referenceClosed"
         class="pane"
-        :style="{ flex: `0 0 calc(${leftPercent}% - 3px)` }"
+        :style="{ flex: `0 0 calc(${leftPercent}% - ${DIVIDER_PX / 2}px)` }"
         @pointerdown.capture="tracker?.setPane('reference')"
         @wheel.capture.passive="tracker?.setPane('reference')"
       >
@@ -45,9 +46,25 @@
       </section>
       <div
         class="divider"
-        title="Drag to resize the two views"
+        :class="{ closed: referenceClosed }"
+        :title="referenceClosed ? 'Drag to bring the reference view back' : 'Drag to resize the two views'"
         @pointerdown="startResize"
-      />
+      >
+        <span class="grip" aria-hidden="true" />
+        <span class="grip below" aria-hidden="true" />
+        <button
+          class="divider-toggle"
+          :aria-label="referenceClosed ? 'Open the reference view' : 'Close the reference view'"
+          :title="referenceClosed ? 'Open the reference view' : 'Close the reference view'"
+          @pointerdown.stop
+          @click="toggleReference"
+        >
+          <svg viewBox="0 0 12 20" aria-hidden="true">
+            <path v-if="referenceClosed" d="M4 4l5 6-5 6" />
+            <path v-else d="M8 4l-5 6 5 6" />
+          </svg>
+        </button>
+      </div>
       <section
         class="pane right"
         @pointerdown.capture="tracker?.setPane('sketch')"
@@ -146,6 +163,18 @@ let session: SessionRecord | undefined;
 const loadError = ref("");
 const confirmFinish = ref(false);
 const leftPercent = ref(50);
+/** The reference view folded away; `leftPercent` keeps its width for when
+ *  it opens again. */
+const referenceClosed = ref(false);
+const DIVIDER_PX = 12;
+
+function toggleReference(): void {
+  referenceClosed.value = !referenceClosed.value;
+  tracker.value?.log("layout", {
+    referenceClosed: referenceClosed.value,
+    leftPercent: Math.round(leftPercent.value),
+  });
+}
 const splitEl = ref<HTMLElement>();
 
 let dirty = false;
@@ -440,6 +469,8 @@ function startResize(event: PointerEvent): void {
   const move = (e: PointerEvent) => {
     const rect = splitEl.value?.getBoundingClientRect();
     if (!rect) return;
+    // dragging the bar of a closed reference view opens it where it's dragged
+    referenceClosed.value = false;
     // keep both views usable: neither side below MIN_PANE_PX (or 20%)
     const minPercent = Math.max(20, (MIN_PANE_PX / rect.width) * 100);
     const percent = ((e.clientX - rect.left) / rect.width) * 100;
@@ -448,7 +479,10 @@ function startResize(event: PointerEvent): void {
   const up = () => {
     target.removeEventListener("pointermove", move);
     target.removeEventListener("pointerup", up);
-    tracker.value?.log("layout", { leftPercent: Math.round(leftPercent.value) });
+    tracker.value?.log("layout", {
+      referenceClosed: referenceClosed.value,
+      leftPercent: Math.round(leftPercent.value),
+    });
   };
   target.addEventListener("pointermove", move);
   target.addEventListener("pointerup", up);
@@ -536,14 +570,74 @@ button.primary {
 }
 
 .divider {
+  position: relative;
   flex: none;
-  width: 6px;
+  width: 12px;
   cursor: col-resize;
   background: #bdbdbd;
+  touch-action: none;
 }
 
 .divider:hover {
   background: #ffd16b;
+}
+
+/* grip: a column of dots, so the bar reads as something to drag */
+.grip {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 34px;
+  transform: translate(-50%, calc(-100% - 30px));
+  background: radial-gradient(circle, #6f6f6f 1.6px, transparent 2px) 0 0 / 4px 7px repeat-y;
+  pointer-events: none;
+}
+
+.grip.below {
+  transform: translate(-50%, 30px);
+}
+
+/* close / open tab on the bar: on the reference side (left) while open,
+   on the sketch side (right) while closed */
+.divider-toggle {
+  position: absolute;
+  top: 50%;
+  right: 100%;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 48px;
+  padding: 0;
+  transform: translateY(-50%);
+  border: 1px solid #a9a9a9;
+  border-right: none;
+  border-radius: 8px 0 0 8px;
+  background: #efefef;
+  cursor: pointer;
+}
+
+.divider.closed .divider-toggle {
+  right: auto;
+  left: 100%;
+  border: 1px solid #a9a9a9;
+  border-left: none;
+  border-radius: 0 8px 8px 0;
+}
+
+.divider-toggle:hover {
+  background: #ffd16b;
+}
+
+.divider-toggle svg {
+  width: 10px;
+  height: 18px;
+  fill: none;
+  stroke: #333;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .loading {

@@ -35,6 +35,9 @@ export interface HoldDrag {
 export class PlaneManipulator {
   /** Whether a touch may start a hold now (manipulate mode, widget shown). */
   enabled: () => boolean = () => false;
+  /** A touch here belongs to something else even on a handle (e.g. a part
+   *  to pose, which sits in front of the plane). */
+  yieldsTo?: (px: THREE.Vector2) => boolean;
   onTap?: (event: PointerEvent) => void;
   /** A drag moved the plane (once per drag, when its fingers change or lift). */
   onMoved?: (hold: HoldTarget["kind"], fingers: number) => void;
@@ -93,6 +96,7 @@ export class PlaneManipulator {
       return true;
     }
     if (!this.enabled() || this.touchesDown.size > 1) return false;
+    if (this.yieldsTo?.(px)) return false;
     const target = this.widget.handleAt(px, this.canvasSize());
     if (!target) return false;
     this.hold = {
