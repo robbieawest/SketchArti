@@ -9,6 +9,146 @@
     </template>
 
     <div class="tutorial">
+      <!-- touch devices (iPad): screenshots instead of clips, gestures
+           instead of keys (TOUCH_MODE.md) -->
+      <template v-if="touch">
+        <section class="intro">
+          <h1>How to sketch an articulated object</h1>
+          <p class="lead">
+            Sketch the object on the left in 3D on the right, in four steps.
+            Each picture shows a gesture and what it does.
+          </p>
+          <div class="step-cards">
+            <button v-for="step in STEPS" :key="step.id" class="step-card" @click="jump(step.id)">
+              <span class="card-head">
+                <span class="card-name">{{ step.n }} · {{ step.name }}</span>
+              </span>
+              <span class="card-text">{{ step.summary }}</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="screen">
+          <h2>Your sketch</h2>
+          <div class="cards one">
+            <TutorialShot src="tutorial/touch/screen.jpg" caption="Tabs top left, with the hand / tool buttons next to them. Undo, Guide and Hide sketch top right. ? at the bottom lists the gestures for the tab you're in. The arrow on the left edge brings back the reference." />
+          </div>
+          <table class="gestures">
+            <tr><td>1 finger on empty space</td><td>Orbit</td></tr>
+            <tr><td>2 fingers</td><td>Pan, pinch to zoom</td></tr>
+            <tr><td>3 fingers</td><td>Orbit, also while drawing</td></tr>
+          </table>
+        </section>
+
+        <!-- 1 sketch -->
+        <section id="tutorial-sketch" class="step">
+          <div class="step-head"><span class="big-badge">1</span><h2>Sketch</h2><span class="tab-name">Draw tab</span></div>
+          <p class="step-lead">Strokes land on the see-through <strong>sketch plane</strong>. Put the plane where the next strokes go, then draw.</p>
+          <div class="columns touch-columns">
+            <div class="cards">
+              <TutorialShot src="tutorial/touch/draw.jpg" gesture="Pencil: 1 finger" caption="Draws on the plane." />
+              <TutorialShot src="tutorial/touch/anchors.jpg" gesture="Hand: tap two strokes" caption="The plane moves to pass through both." />
+              <TutorialShot src="tutorial/touch/plane-turn.jpg" gesture="Hand: hold an axis, drag" caption="The plane turns about that axis." />
+              <TutorialShot src="tutorial/touch/erase.jpg" gesture="Hold erase, squiggle" caption="The red strokes go when you let go." />
+            </div>
+            <div class="howto">
+              <ol>
+                <li><strong>Pencil</strong> (top bar): one finger draws.</li>
+                <li><strong>Hand</strong>: tap a stroke or grid line to place a <strong>position anchor</strong>; the plane passes through it.</li>
+                <li><strong>Hand</strong>: hold the plane with one finger, drag with another.
+                  <ul>
+                    <li><strong>Axis</strong> (coloured line): turn about it; 2 fingers slide along it.</li>
+                    <li><strong>Bezel</strong> (frame): slide the plane within itself.</li>
+                    <li><strong>Centre</strong>: orbit the plane.</li>
+                  </ul>
+                </li>
+                <li><strong>Erase</strong>: hold the button on the left, squiggle over strokes, let go.</li>
+              </ol>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2 segment -->
+        <section id="tutorial-segment" class="step">
+          <div class="step-head"><span class="big-badge">2</span><h2>Segment</h2><span class="tab-name">Parts tab</span></div>
+          <p class="step-lead">A <strong>part</strong> is a piece that moves as one. Each part gets its own colour.</p>
+          <div class="columns touch-columns">
+            <div class="cards">
+              <TutorialShot src="tutorial/touch/segment.jpg" gesture="Hold +, squiggle" caption="The marked strokes join the active part." />
+              <TutorialShot src="tutorial/touch/explode.jpg" gesture="Hold a part, pull outward" caption="Exploded view: the other parts move away from it." />
+            </div>
+            <div class="howto">
+              <ol>
+                <li><strong>New part</strong> in the Parts panel (bottom right); tap a part to make it active.</li>
+                <li>Hold <strong>+</strong>, squiggle over strokes: they join the active part. Hold <strong>−</strong> to take them out.</li>
+                <li><strong>Exploded view</strong>: hold a part, then drag outward on empty space with another finger. <strong>Collapse</strong> (top right) puts the parts back.</li>
+              </ol>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3 rig -->
+        <section id="tutorial-rig" class="step">
+          <div class="step-head"><span class="big-badge">3</span><h2>Rig</h2><span class="tab-name">Rigging tab</span></div>
+          <p class="step-lead">A <strong>joint</strong> lets a child part move on its parent. You show the motion by dragging the part while holding the sketch plane; what you hold sets the kind of joint.</p>
+          <div class="columns touch-columns">
+            <div class="cards">
+              <TutorialShot src="tutorial/touch/connect.jpg" gesture="Drag parent → child" caption="Connects the two parts." />
+              <TutorialShot src="tutorial/touch/rig-select.jpg" gesture="Tap a part" caption="The plane moves onto its joint." />
+              <TutorialShot src="tutorial/touch/rig-hinge.jpg" gesture="Hinge joint" caption="Hold an axis, drag the part: it turns about the axis." />
+              <TutorialShot src="tutorial/touch/rig-slide-axis.jpg" gesture="Linear slider" caption="Hold an axis, drag the part with 2 fingers: it slides along the axis." />
+              <TutorialShot src="tutorial/touch/rig-slide-plane.jpg" gesture="Linear slider on the plane" caption="Hold the bezel, drag the part: it slides the way you drag." />
+              <TutorialShot src="tutorial/touch/rig-ball.jpg" gesture="Ball joint" caption="Hold the centre, drag the part: it swings any way." />
+            </div>
+            <div class="howto">
+              <ol>
+                <li>Tap the <strong>hinge icon</strong> (Rig mode). Drag from the <strong>parent</strong> part (stays put) to the <strong>child</strong> part (moves).</li>
+                <li>Put the plane where the joint is: with the <strong>hand</strong>, or tap a part to move the plane onto its joint.</li>
+                <li>Hold the plane with one finger and drag the child part with another:
+                  <ul>
+                    <li><strong>Axis</strong>, 1 finger on the part: <strong>hinge joint</strong> (lids, doors).</li>
+                    <li><strong>Axis</strong>, 2 fingers on the part: <strong>linear slider</strong> along the axis (drawers).</li>
+                    <li><strong>Bezel</strong>, 1 finger on the part: linear slider on the plane.</li>
+                    <li><strong>Centre</strong>, 1 finger on the part: <strong>ball joint</strong>.</li>
+                  </ul>
+                </li>
+                <li>How far you drag is the joint's <strong>range of motion</strong> (coloured). Drag again to extend it; let go of the plane when done.</li>
+              </ol>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4 pose -->
+        <section id="tutorial-pose" class="step">
+          <div class="step-head"><span class="big-badge">4</span><h2>Pose</h2><span class="tab-name">Posing tab</span></div>
+          <p class="step-lead">
+            Move your rig to check it, and save poses. Two ways of moving:
+            <strong>FK</strong> (forward kinematics) turns or slides one joint;
+            <strong>IK</strong> (inverse kinematics) moves a point on a part,
+            and every joint along the chain follows, like pulling a lamp's head
+            and its arms bending along.
+          </p>
+          <div class="columns touch-columns">
+            <div class="cards">
+              <TutorialShot src="tutorial/touch/pose-fk.jpg" gesture="FK: drag a part" caption="Its joint turns." />
+              <TutorialShot src="tutorial/touch/pose-hold.jpg" gesture="Hold the body, drag the drawer" caption="Only the drawer's joint moves." />
+              <TutorialShot src="tutorial/touch/pose-ik.jpg" gesture="IK: 2 fingers on the handle" caption="The drawer and the handle move together." />
+              <TutorialShot src="tutorial/touch/pose-plane.jpg" gesture="Hold the bezel, drag a part" caption="IK keeps the part moving along the plane." />
+            </div>
+            <div class="howto">
+              <ol>
+                <li><strong>1 finger</strong> on a part: FK, its joint moves.</li>
+                <li><strong>Hold</strong> one part, drag a part attached further along: only the joint that moves the dragged part changes (FK).</li>
+                <li><strong>2 fingers</strong> on the part you drag: IK, every joint between it and the held part (or the base) moves.</li>
+                <li><strong>Hold the plane</strong>, drag a part (IK): axis, it turns about the axis (2 fingers: slides along it); bezel, it moves along the plane; centre, it orbits.</li>
+                <li><strong>Save pose</strong> in the Poses panel.</li>
+              </ol>
+            </div>
+          </div>
+        </section>
+      </template>
+
+      <template v-else>
       <!-- intro -->
       <section class="intro">
         <h1>How to sketch an articulated object</h1>
@@ -228,6 +368,8 @@
         </div>
       </section>
 
+      </template>
+
       <!-- finishing -->
       <section class="done-box">
         <h2>When you're done with a model</h2>
@@ -261,11 +403,15 @@ let lastScrollTop = 0;
 import { nextTick, onMounted, onUnmounted, useTemplateRef } from "vue";
 import PopupFrame from "./PopupFrame.vue";
 import TutorialClip from "./TutorialClip.vue";
+import TutorialShot from "./TutorialShot.vue";
 
 /** How far down the page was read, 0–1 (the furthest point reached). */
 export type TutorialProgress = { maxScroll: number };
 
 const props = defineProps<{
+  /** Touch device (iPad): screenshots and gestures instead of clips and
+   *  keys. */
+  touch?: boolean;
   /** First launch: no ✕, and a Start button at the bottom. */
   first: boolean;
 }>();
@@ -685,6 +831,49 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px 20px;
+}
+
+.touch-columns {
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  align-items: start;
+}
+
+.cards.one {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 620px;
+}
+
+.gestures {
+  margin-top: 16px;
+  border-collapse: collapse;
+}
+
+.gestures td {
+  padding: 4px 16px 4px 0;
+}
+
+.gestures td:first-child {
+  font-weight: 700;
+}
+
+.tab-name {
+  margin-left: 4px;
+  padding: 2px 10px;
+  border-radius: 12px;
+  background: #ffe8b3;
+  font-size: 0.85em;
+  font-weight: 900;
+}
+
+.howto ul {
+  margin: 4px 0;
+  padding-left: 20px;
 }
 
 .howto ol {

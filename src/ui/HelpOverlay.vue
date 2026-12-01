@@ -1,5 +1,39 @@
 <template>
   <PopupFrame title="Help" :closable="true" @close="$emit('close')">
+    <!-- touch devices (iPad): gestures instead of keys (TOUCH_MODE.md) -->
+    <template v-if="touch">
+      <p class="todo">A summary of the gestures. For a step-by-step walkthrough, open the Tutorial. The <strong>?</strong> button in your sketch lists the gestures for the tab you're in.</p>
+      <img class="overview" :src="'tutorial/touch/screen.jpg'" alt="The reference on the left, your sketch on the right." />
+
+      <h3>Moving the view (both sides)</h3>
+      <table>
+        <tr><td>1 finger on empty space</td><td>Orbit (not while drawing)</td></tr>
+        <tr><td>2 fingers</td><td>Pan; pinch to zoom</td></tr>
+        <tr><td>3 fingers</td><td>Orbit, also while drawing</td></tr>
+        <tr><td>Undo / Redo (top right)</td><td>Undo or redo the last change</td></tr>
+      </table>
+
+      <h3>Reference (left)</h3>
+      <p>
+        Toggle part colours and joint arrows at the top. The <em>Motion</em>
+        sliders move each joint; <em>Play all</em> moves them all. Drag the
+        middle bar to resize the sides; its arrow tab closes the reference and
+        opens it again.
+      </p>
+
+      <h3>Your sketch (right)</h3>
+      <table>
+        <tr><td>Draw · pencil</td><td>One finger draws on the sketch plane. An Apple Pencil always draws. Hold the erase button and squiggle over strokes; let go to erase them.</td></tr>
+        <tr><td>Draw · hand</td><td>Tap a stroke or grid line to place a position anchor (two anchors: the blue axis runs through both). Hold an axis, the bezel or the centre and drag with another finger to rotate or translate the plane.</td></tr>
+        <tr><td>Parts</td><td>Hold + and squiggle over strokes to add them to the active part; hold − to remove them from their part. <strong>New part</strong> is in the Parts panel.</td></tr>
+        <tr><td>Exploded view</td><td>Hold a part, then drag outward on empty space with another finger (Draw, Parts or Select). <em>Collapse</em> (top right) returns every part to its place.</td></tr>
+        <tr><td>Rigging · hinge icon</td><td>Drag from a parent part to a child part to connect them. Hold an axis and drag the child repeatedly: hinge joint (2 fingers: linear slider). Bezel: linear slider on the plane. Centre: ball joint. Let go of the plane to set the joint. Tap a part to select its joint.</td></tr>
+        <tr><td>Rigging · hand</td><td>Place the plane where the joint is (anchors, or hold and drag), as in Draw.</td></tr>
+        <tr><td>Posing</td><td>Drag a part: FK on its joint. Hold an ancestor part and drag a descendant: 1 finger FK on its joint, 2 fingers IK through all the joints between them. Hold a plane axis, bezel or centre and drag a part for IK constrained by the plane. Save poses in the Poses panel.</td></tr>
+      </table>
+    </template>
+
+    <template v-else>
       <p class="todo">A summary of the controls. For a step-by-step walkthrough, open the Tutorial.</p>
 
       <h3>Moving the view (both sides)</h3>
@@ -33,16 +67,30 @@
         apart so they are easier to work on; <em>Collapse</em> puts them back. <em>Guide</em> (top right) shows a faint
         outline of the reference model to help with proportions.
       </p>
+    </template>
   </PopupFrame>
 </template>
 
 <script setup lang="ts">
 import PopupFrame from "./PopupFrame.vue";
 
+defineProps<{
+  /** Touch device (iPad): gestures instead of keys. */
+  touch?: boolean;
+}>();
 defineEmits<{ close: [] }>();
 </script>
 
 <style scoped>
+.overview {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 4px 0 8px;
+  border: 1px solid #d0d0d0;
+  border-radius: 10px;
+}
+
 .todo {
   margin-top: 0;
   color: #777;

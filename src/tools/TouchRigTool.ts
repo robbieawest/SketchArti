@@ -49,6 +49,13 @@ export class TouchRigTool {
   onRigged?: (kind: RigKind, jointId: string) => void;
   onRefused?: (reason: RigRefusal) => void;
   onAnchorTap?: (result: AnchorTapResult) => void;
+  /** A handle was let go (after any commit). */
+  onHoldEnded?: () => void;
+
+  /** A plane handle is being held right now. */
+  get holding(): boolean {
+    return this.manipulator.holding;
+  }
 
   constructor(
     private readonly viewport: Viewport,
@@ -62,8 +69,13 @@ export class TouchRigTool {
     this.manipulator.enabled = () => widget.active;
     this.manipulator.dragOverride = (hold, landings, now) => this.rigDrag(hold, landings, now);
     this.manipulator.onHoldEnd = () => this.holdEnded();
-    // a tap on a handle may remove an anchor on it, never add one
-    this.manipulator.onTap = (event) => this.tapAnchor(event, false);
+    // a tap on a handle: in Rig mode, if a part is under it, select that
+    // part's joint (the part is in front of the plane); otherwise it may
+    // remove an anchor on the handle, never add one
+    this.manipulator.onTap = (event) => {
+      if (this.mode === "rig" && this.selectJointAt(event)) return;
+      this.tapAnchor(event, false);
+    };
     this.taps = new TapDetector((event) => this.tapAnchor(event, true));
   }
 
@@ -97,11 +109,31 @@ export class TouchRigTool {
     if (result) this.onAnchorTap?.(result);
   }
 
+  /** Select the joint that moves the part under a tap, if any. */
+  private selectJointAt(event: PointerEvent): boolean {
+    const rect = this.viewport.renderer.domElement.getBoundingClientRect();
+    const px = new THREE.Vector2(event.clientX - rect.left, event.clientY - rect.top);
+    const view = this.view();
+    const hit = pickStrokeAnchor(
+      px,
+      view.size,
+      view.camera,
+      collectPickables(this.viewport, this.doc, this.strokeRenderer),
+      MARK_TOLERANCE_PX.touch,
+    );
+    const partId = hit?.strokeId ? this.doc.getStroke(hit.strokeId)?.partId : undefined;
+    const driver = partId && this.doc.allJoints().find((j) => j.childPartId === partId);
+    if (!driver) return false;
+    this.jointTool.selectJoint(driver.id);
+    return true;
+  }
+
   private holdEnded(): void {
     const rigged = this.rigged;
     this.rigged = undefined;
     this.slideAxis = undefined;
     if (this.jointTool.rigEnd() && rigged) this.onRigged?.(rigged.kind, rigged.jointId);
+    this.onHoldEnded?.();
   }
 
   private view() {

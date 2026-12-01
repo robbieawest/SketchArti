@@ -33,10 +33,11 @@
   <TutorialOverlay
     v-if="tutorial"
     :first="tutorial.first"
+    :touch="touchDevice"
     @start="closeTutorial('start', $event)"
     @close="closeTutorial('close', $event)"
   />
-  <HelpOverlay v-if="helpOpen" @close="helpOpen = false" />
+  <HelpOverlay v-if="helpOpen" :touch="touchDevice" @close="helpOpen = false" />
 </template>
 
 <script setup lang="ts">
@@ -64,6 +65,9 @@ import { runModeFromPath } from "../study/runMode";
 
 /** From the URL: root = study, `test/` = test, `dataview/` = data viewer. */
 const runMode = runModeFromPath(location.pathname);
+/** iPad and other touch-first devices get the touch Help and Tutorial
+ *  (screenshots and gestures instead of clips and keys). */
+const touchDevice = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true;
 const loading = ref(true);
 const participant = ref<ParticipantRecord>();
 const sessions = ref<SessionRecord[]>([]);

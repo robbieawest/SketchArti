@@ -216,16 +216,26 @@ export class SketchPlaneWidget {
 
   /** Follow the surface's own visibility (hidden outside the Draw tool). */
   updateVisibility(): void {
-    const show = this.enabled && this.surface.mesh.visible;
+    const show = this.active && !this.suppressed;
     this.handles.visible = show;
     this.anchorPoints.visible = show && this.anchors.length > 0;
     this.viewport.invalidate();
   }
 
-  /** True while the widget's handles are on screen (touch UI, Draw tool,
-   *  plane shown). */
+  private suppressed = false;
+
+  /** Hide the handles and anchors for a while (the camera is moving), as
+   *  the other gizmos do; the widget stays usable underneath. */
+  setSuppressed(on: boolean): void {
+    if (this.suppressed === on) return;
+    this.suppressed = on;
+    this.updateVisibility();
+  }
+
+  /** True while the widget is in use (touch UI, a tab that shows it, plane
+   *  shown), even if hidden for a moment while the camera moves. */
   get active(): boolean {
-    return this.handles.visible;
+    return this.enabled && this.surface.mesh.visible;
   }
 
   /**

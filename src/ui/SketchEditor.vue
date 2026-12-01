@@ -432,7 +432,8 @@ import {
   type UndoStack,
 } from "../core/undo";
 import type { JointDofName, Transform, Vec3 } from "../core/types";
-import { jointPosed } from "../core/types";
+import { dofUnlocked, jointPosed } from "../core/types";
+import { jointBasis } from "../core/articulation";
 import type { StudyMode } from "../study/types";
 import type { ToolName } from "../study/timeline";
 
@@ -919,6 +920,8 @@ onMounted(() => {
     flash(`Joint set: ${RIG_LABELS[kind]}`);
   };
   touchRig.onRefused = (reason) => flash(RIG_REFUSALS[reason]);
+  // the plane wasn't turned while held: catch up now
+  touchRig.onHoldEnded = () => syncPlaneToJoint();
   touchRig.onAnchorTap = ({ change, count, on }) => {
     emit("panel", "rigging", change === "add" ? "plane-anchor" : "plane-anchor-remove", {
       count,
@@ -962,6 +965,7 @@ onMounted(() => {
   // gizmos get out of the way while the camera is being driven
   viewport.onCameraActivity((active) => {
     surface?.suppressGizmo("camera", active);
+    planeWidget?.setSuppressed(active);
     selectTool?.suppressGizmo(active);
     articulateTool?.suppressGizmo(active);
     jointTool?.suppressGizmo(active);
@@ -972,6 +976,11 @@ onMounted(() => {
 
   window.addEventListener("keydown", onKeyDown);
   emit("ready", viewport);
+  // dev builds only: lets the tutorial screenshot script frame the camera
+  // and fit the sketch (see TOUCH_MODE.md, "Tutorial screenshots")
+  if (import.meta.env.DEV) {
+    (window as unknown as Record<string, unknown>).__sketchDev = { viewport, doc, strokeRenderer, surface };
+  }
 });
 
 onUnmounted(() => {
@@ -1187,7 +1196,8 @@ let drawingPlane: { position: THREE.Vector3; quaternion: THREE.Quaternion } | un
 /**
  * Touch rigging: selecting a joint moves the sketch plane onto it (pivot at
  * the centre, joint axis along the blue X axis, face toward the viewer), so
- * holding that axis re-rigs it about the same line. Deselecting it, or
+ * holding that axis re-rigs it about the same line. A ball joint instead
+ * gets its own frame (normal = axis, green = swing U, blue = swing V). Deselecting it, or
  * leaving the tab, puts back the plane the user had. A plane already
  * holding the joint (pivot at its centre, axis along or in it, e.g. right
  * after rigging with it) isn't moved.
@@ -1214,6 +1224,25 @@ function syncPlaneToJoint(): void {
     joint.pivot.z + (offset?.z ?? 0),
   );
   const axis = new THREE.Vector3(joint.axis.x, joint.axis.y, joint.axis.z).normalize();
+  // never turn the plane under a hand that's holding it: sync on release
+  if (touchRig?.holding) return;
+
+  // a ball joint: the plane takes the joint's own frame, so each range fill
+  // stands at right angles to the plane axis of its colour — normal (gold)
+  // = the joint axis (twist, red fill in the face), green = swing U, blue =
+  // swing V (blue = -V keeps the frame right-handed; the line is the same)
+  if (dofUnlocked(joint.dofs.swingU) || dofUnlocked(joint.dofs.swingV)) {
+    const { u, v } = jointBasis(joint.axis);
+    const green = new THREE.Vector3(u.x, u.y, u.z);
+    const blue = new THREE.Vector3(-v.x, -v.y, -v.z);
+    const frame = new THREE.Quaternion().setFromRotationMatrix(
+      new THREE.Matrix4().makeBasis(blue, green, axis),
+    );
+    if (mesh.position.distanceTo(pivot) < 1e-4 && mesh.quaternion.angleTo(frame) < 1e-3) return;
+    surface.placeAt(pivot, frame, true);
+    return;
+  }
+
   const normalNow = new THREE.Vector3(0, 0, 1).applyQuaternion(mesh.quaternion);
   const along = Math.abs(axis.dot(normalNow));
   if (mesh.position.distanceTo(pivot) < 1e-4 && (along < 1e-4 || along > 1 - 1e-4)) return;

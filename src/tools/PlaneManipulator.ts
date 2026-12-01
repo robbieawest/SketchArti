@@ -65,6 +65,11 @@ export class PlaneManipulator {
     private readonly widget: SketchPlaneWidget,
   ) {}
 
+  /** A handle is being held right now. */
+  get holding(): boolean {
+    return this.hold !== undefined;
+  }
+
   attach(): void {
     // before other touch gestures: a finger on a handle is the plane's
     this.viewport.addTouchInterceptor(this.intercept, 0);
